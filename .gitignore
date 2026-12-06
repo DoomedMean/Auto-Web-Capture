@@ -16,6 +16,9 @@ env/
 .mypy_cache/
 .ruff_cache/
 
+# Windows build output and downloaded browser
+/build/
+
 # Windows and Microsoft Word temporary files
 Thumbs.db
 Desktop.ini

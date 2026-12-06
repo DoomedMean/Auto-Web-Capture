@@ -4,10 +4,37 @@ Auto Web Capture opens a log page or saved HTML file, captures configured region
 
 ## Requirements
 
-- Windows
-- Python 3.9 or later
-- Microsoft Word desktop app (used to refresh the generated document's table of contents)
-- Microsoft Edge or Google Chrome, or a Playwright-managed Chromium browser
+- Windows 10 or 11 (64-bit)
+- Microsoft Word desktop app
+- Microsoft Edge or Google Chrome
+- A writable application folder and a Word template
+
+### Windows distribution
+
+Copy `build\AutoWebCapture.exe` to the target Windows PC and run it. Python and Python libraries are not required. Word desktop and either Edge or Chrome must be installed and able to start. The executable does not include a browser. The first launch extracts application files into the user's local cache; later launches reuse them. The GUI opens while it checks Word and the browser, and capture becomes available once the checks finish. If Word or both browsers cannot start, the app writes the error to `log.log` and closes when OK is clicked.
+
+The GUI starts with built-in defaults; no configuration files need to be distributed. Settings , cache, and endpoints entered through the GUI are saved in `%LOCALAPPDATA%\AutoWebCapture` when a capture is started. Select a Word template in the GUI. Output and logs are created next to the executable, so put it in a writable folder (for example, under Documents, not Program Files). Relative HTML paths are resolved relative to the executable. A console can run `AutoWebCapture.exe --cli` after the settings and endpoints have been saved.
+
+### Build the Windows distribution
+
+On a Windows x64 build machine with Python and internet access:
+If requirements not installed yet, then run command
+
+```powershell
+python -m pip install -r requirements-build.txt
+```
+
+Build App using:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-windows.ps1
+```
+
+Distribute only `build\AutoWebCapture.exe`, not the source tree or other build files. A successful build replaces the previous executable; if compilation fails, it remains intact.
+
+### Running from source
+
+Running from source also requires Python 3.9 or later and Microsoft Edge or Google Chrome.
 
 Install the Python packages from the project directory:
 
@@ -15,15 +42,11 @@ Install the Python packages from the project directory:
 python -m pip install -r requirements.txt
 ```
 
-The app tries installed Edge and Chrome first. If neither is available, install Playwright's Chromium browser:
+The app tries installed Edge first, then Chrome.
 
-```powershell
-python -m playwright install chromium
-```
+## Prepare the input files when running from source
 
-## Prepare the input files
-
-Keep the Word template in the project directory. The supplied `config.json` uses ` ` as its template name; the `.docx` extension is optional in the setting.
+Keep the Word template in the project directory. Set the template name in `config.json` or select it in the GUI;
 
 ### Configure `config.json`
 
@@ -34,7 +57,7 @@ Keep the Word template in the project directory. The supplied `config.json` uses
 - `manual_login`: set to `true` to open a visible browser and pause for login; set to `false` for headless capture.
 - `skip_sources`: list of source-name fragments to skip, such as `FDS`.
 
-The GUI saves changes back to `config.json`.
+When running from source, the GUI saves changes back to `config.json`.
 
 ### Configure `endpoints.txt`
 
@@ -68,11 +91,11 @@ For a title such as `<title>`, output is written under:
 Project/<title>/
 ```
 
-The output includes the generated Word document, screenshots grouped by test case, a copy of the endpoints list, a run log, and `result.txt` with each endpoint's status. The app also writes `log.log` and `result.txt` in the project directory while running.
+The output includes the generated Word document, screenshots grouped by test case, a copy of the endpoints list, a run log, and `result.txt` with each endpoint's status. The app also writes `log.log` and `result.txt` next to the executable (or in the project directory when running from source).
 
 ## Screenshot handlers
 
-The `handlers/` package selects capture regions based on an entry's position, its `Type`, or the presence of a `Raw` field. Each handler module defines the labels that mark screenshot boundaries. To add a message type, create a handler module following the examples in that folder; the registry loads handler modules automatically.
+The `handlers/` package selects capture regions based on an entry's position, its `Type`, or the presence of a `Raw` field. Each handler module defines the labels that mark screenshot boundaries. To add a message type, create a handler module following the examples in that folder; the registry loads handler modules automatically. Rebuild the Windows distribution after changing handlers.
 
 ## Git ignore file
 

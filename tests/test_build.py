@@ -1,0 +1,55 @@
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+class BuildScriptTests(unittest.TestCase):
+    def test_build_replaces_output_only_after_success(self):
+        script = Path(__file__).resolve().parents[1] / "build-windows.ps1"
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            shutil.copy2(script, fixture / script.name)
+            env = os.environ.copy()
+            env["TEST_BUILD_SCRIPT"] = str(fixture / script.name)
+            command = r"""
+function python {
+    if ($args -notcontains '--onefile-tempdir-spec={CACHE_DIR}\AutoWebCapture\payload') {
+        throw 'Missing onefile cache configuration.'
+    }
+    if ($env:TEST_BUILD_FAIL -eq '1') {
+        $global:LASTEXITCODE = 1
+        return
+    }
+    $arg = $args | Where-Object { $_ -like '--output-dir=*' } | Select-Object -First 1
+    $dir = $arg.Substring('--output-dir='.Length)
+    [System.IO.File]::WriteAllText((Join-Path $dir 'AutoWebCapture.exe'), $env:TEST_BUILD_VERSION)
+    $global:LASTEXITCODE = 0
+}
+$env:TEST_BUILD_VERSION = 'first'
+& $env:TEST_BUILD_SCRIPT
+$env:TEST_BUILD_VERSION = 'second'
+& $env:TEST_BUILD_SCRIPT
+$env:TEST_BUILD_FAIL = '1'
+try {
+    & $env:TEST_BUILD_SCRIPT
+    throw 'The failing build unexpectedly succeeded.'
+} catch {
+    if ($_.Exception.Message -ne 'Nuitka compilation failed.') { throw }
+}
+$global:LASTEXITCODE = 0
+"""
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+                capture_output=True, text=True, env=env, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            build = fixture / "build"
+            self.assertEqual((build / "AutoWebCapture.exe").read_text(), "second")
+            self.assertEqual([path.name for path in build.iterdir()], ["AutoWebCapture.exe"])
+
+
+if __name__ == "__main__":
+    unittest.main()

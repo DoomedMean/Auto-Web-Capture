@@ -38,6 +38,7 @@ import traceback
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
+from queue import Empty, Queue
 
 from docx import Document
 from docx.enum.text import WD_BREAK
@@ -46,14 +47,109 @@ from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 
 import handlers
-APP_DIR = Path(__file__).resolve().parent
-CONFIG_FILE = APP_DIR / "config.json"        # settings (no code)
-ENDPOINTS_FILE = APP_DIR / "endpoints.txt"   # one endpoint (URL / .html) per line, in order
+COMPILED = "__compiled__" in globals()
+APP_DIR = Path(sys.argv[0] if COMPILED else __file__).resolve().parent
+DATA_DIR = Path(os.environ["LOCALAPPDATA"]) / "AutoWebCapture" if COMPILED else APP_DIR
+CONFIG_FILE = DATA_DIR / "config.json"
+ENDPOINTS_FILE = DATA_DIR / "endpoints.txt"
+DEFAULT_CONFIG = {
+    "template": "", "title": "", "page": 4, "image_width_cm": 13.0,
+    "manual_login": False, "skip_sources": ["FDS"],
+}
+
+
+def ensure_standard_handles():
+    """Provide valid standard handles when Windows starts the GUI without a console."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+    kernel32.GetStdHandle.restype = wintypes.HANDLE
+    kernel32.GetHandleInformation.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetHandleInformation.restype = wintypes.BOOL
+    kernel32.SetStdHandle.argtypes = [wintypes.DWORD, wintypes.HANDLE]
+    kernel32.SetStdHandle.restype = wintypes.BOOL
+    for number, name, mode in ((-10, "stdin", "r"), (-11, "stdout", "w"), (-12, "stderr", "w")):
+        handle = kernel32.GetStdHandle(number)
+        flags = wintypes.DWORD()
+        if not handle or handle == ctypes.c_void_p(-1).value or not kernel32.GetHandleInformation(handle, ctypes.byref(flags)):
+            stream = open(os.devnull, mode)
+            if not kernel32.SetStdHandle(number, msvcrt.get_osfhandle(stream.fileno())):
+                stream.close()
+                raise ctypes.WinError(ctypes.get_last_error())
+            setattr(sys, name, stream)
+
+
+def check_word_available():
+    """Verify that Word's COM automation can start before opening the application."""
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$word = $null
+try {
+    $word = New-Object -ComObject Word.Application
+    $word.Visible = $false
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+} finally {
+    if ($null -ne $word) {
+        $word.Quit()
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($word)
+    }
+}
+"""
+    try:
+        completed = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Could not start Microsoft Word: {exc}") from exc
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip() or f"exit code {completed.returncode}"
+        raise RuntimeError(
+            "Microsoft Word desktop is unavailable or could not be started. "
+            f"Check your Word installation. Details: {detail}"
+        )
+
+
+def launch_installed_browser(playwright, headless):
+    """Launch Edge or Chrome and report why neither browser could be started."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    errors = []
+    for channel, name in (("msedge", "Microsoft Edge"), ("chrome", "Google Chrome")):
+        try:
+            return playwright.chromium.launch(channel=channel, headless=headless)
+        except PlaywrightError as exc:
+            detail = str(exc).splitlines()
+            errors.append(f"{name}: {detail[0] if detail else 'Browser launch failed'}")
+    raise RuntimeError(
+        "Microsoft Edge or Google Chrome is not installed or could not be started. "
+        "Please install or repair one of these browsers.\n" + "\n".join(errors)
+    )
+
+
+def check_browser_available():
+    """Check that an installed browser can start before opening the application."""
+    from playwright.sync_api import Error as PlaywrightError, sync_playwright
+
+    try:
+        with sync_playwright() as playwright:
+            browser = launch_installed_browser(playwright, headless=True)
+            browser.close()
+    except PlaywrightError as exc:
+        raise RuntimeError(f"Could not start browser automation: {exc}") from exc
 
 
 def load_config():
     """Read config.json (template, title, page, ...)."""
     if not CONFIG_FILE.exists():
+        if COMPILED:
+            return {**DEFAULT_CONFIG, "skip_sources": DEFAULT_CONFIG["skip_sources"].copy()}
         raise FileNotFoundError(f'File "{CONFIG_FILE.name}" not found, please put it in {APP_DIR}')
     try:
         return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -62,6 +158,7 @@ def load_config():
 
 
 def save_config(cfg):
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     CONFIG_FILE.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -73,6 +170,7 @@ def load_endpoints():
 
 
 def save_endpoints(endpoints):
+    ENDPOINTS_FILE.parent.mkdir(parents=True, exist_ok=True)
     ENDPOINTS_FILE.write_text("\n".join(endpoints) + "\n", encoding="utf-8")
 
 
@@ -152,23 +250,20 @@ def take_screenshots(cfg, source, out_dir, log, ask_login=None):
 
     source = source.strip()
     # local file path -> file:// URL
-    url = source if re.match(r"^\w+://", source) else Path(source).resolve().as_uri()
+    if re.match(r"^\w+://", source):
+        url = source
+    else:
+        source_path = Path(source)
+        if COMPILED and not source_path.is_absolute():
+            source_path = APP_DIR / source_path
+        url = source_path.resolve().as_uri()
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("*.png"):   # remove screenshots of a previous run so none are stale
         old.unlink()
     paths = []
 
     with sync_playwright() as pw:
-        # prefer the installed Edge/Chrome so no browser download is needed
-        browser = None
-        for channel in ("msedge", "chrome", None):
-            try:
-                browser = pw.chromium.launch(channel=channel, headless=not cfg["manual_login"])
-                break
-            except Exception as exc:  # try next browser
-                log(f"Browser {channel or 'chromium'} unavailable: {str(exc).splitlines()[0]}")
-        if browser is None:
-            raise RuntimeError("No browser found. Install Edge/Chrome or run: playwright install chromium")
+        browser = launch_installed_browser(pw, headless=not cfg["manual_login"])
 
         # device_scale_factor=2 -> sharper screenshots
         context = browser.new_context(viewport={"width": 1600, "height": 1000}, device_scale_factor=2)
@@ -319,11 +414,13 @@ try {
     try:
         completed = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=180,
             env=env,
             check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         log(f"TOC update failed: {exc}")
@@ -513,17 +610,17 @@ def _run_pipeline(cfg, endpoints, log, ask_login, ctx):
     endpoints = endpoints if endpoints is not None else load_endpoints()
     log(f"Endpoints: {endpoints}")
     if not endpoints:
-        raise ValueError("endpoints.txt is empty, please put at least one endpoint (URL or .html file), one per line")
+        raise ValueError("Endpoints is empty, please put at least one endpoint (URL or .html file), one per line")
     template_name = cfg["template"].strip()
     title = cfg["title"].strip()
     if not template_name or not title:
-        raise ValueError("Template and Title can't be empty. Please check your config.json")
+        raise ValueError("Template and Title can't be empty.")
     template = APP_DIR / template_name      # relative name = same directory as config.json
     if template.suffix.lower() != ".docx":
         template_name += ".docx"            # extension is optional in config
         template = APP_DIR / template_name
     if not template.exists():
-        raise FileNotFoundError(f'File "{template_name}" not found please put on same directory with config.json')
+        raise FileNotFoundError(f'File "{template_name}" not found')
 
     out_name = output_filename(title)
     # Project\<title>\ holds every output (created when missing, reused when it exists)
@@ -586,16 +683,18 @@ def run_gui():
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
 
+    root = tk.Tk()
+    root.withdraw()
     try:
         cfg = load_config()
     except Exception as exc:   # broken config.json: log it and tell the user
         make_tee()(f"FAILED: {exc}\n{traceback.format_exc()}")
-        tk.Tk().withdraw()
-        messagebox.showerror("Error", str(exc))
+        messagebox.showerror("Error", str(exc), parent=root)
+        root.destroy()
         return
-    root = tk.Tk()
+    root.deiconify()
     root.title("Auto Web Capture")
-    root.geometry("860x640")
+    root.geometry("640x480")
 
     # ---- settings fields -------------------------------------------------
     form = ttk.Frame(root, padding=8)
@@ -615,7 +714,8 @@ def run_gui():
         ttk.Entry(form, textvariable=vars_[key], width=80).grid(row=r, column=1, sticky="we", padx=4)
         if browse:
             ttk.Button(form, text="Browse", command=lambda k=key: vars_[k].set(
-                filedialog.askopenfilename() or vars_[k].get())).grid(row=r, column=2)
+                filedialog.askopenfilename(parent=root, filetypes=[("Word documents", "*.docx")])
+                or vars_[k].get())).grid(row=r, column=2)
     # endpoints: one per line, in order (1st -> start page, 2nd -> next page, ...)
     ttk.Label(form, text="Endpoints (one per line)").grid(row=len(rows), column=0, sticky="nw", pady=2)
     ep_box = tk.Text(form, height=4, width=80)
@@ -653,9 +753,10 @@ def run_gui():
     def on_run():
         try:
             c, eps = collect()
-        except ValueError:
-            make_tee(log)("FAILED: Page must be an integer and image width a number")
-            messagebox.showerror("Error", "Page must be an integer and image width a number")
+        except (ValueError, OSError) as exc:
+            message = "Page must be an integer and image width a number" if isinstance(exc, ValueError) else str(exc)
+            make_tee(log)(f"FAILED: {message}")
+            messagebox.showerror("Error", message)
             return
         btn.config(state="disabled")
 
@@ -665,19 +766,60 @@ def run_gui():
                 root.after(0, lambda: messagebox.showinfo("Done", "Word file and screenshots created."))
             except Exception as exc:
                 log(f"ERROR: {exc}")
-                root.after(0, lambda: messagebox.showerror("Error", str(exc)))
+                root.after(0, lambda message=str(exc): messagebox.showerror("Error", message))
             finally:
                 root.after(0, lambda: btn.config(state="normal"))
         threading.Thread(target=work, daemon=True).start()
 
-    btn = ttk.Button(root, text="Capture & Inject into Word", command=on_run)
+    btn = ttk.Button(root, text="Capture & Inject into Word", command=on_run, state="disabled")
     btn.pack(pady=6)
+
+    status = tk.StringVar(value="Checking Microsoft Word and browser...")
+    ttk.Label(root, textvariable=status).pack()
+    startup_result = Queue()
+
+    def check_dependencies():
+        for title, check in (("Microsoft Word", check_word_available), ("Browser", check_browser_available)):
+            try:
+                check()
+            except Exception as exc:
+                startup_result.put((title, str(exc), traceback.format_exc()))
+                return
+        startup_result.put(None)
+
+    def finish_startup():
+        try:
+            result = startup_result.get_nowait()
+        except Empty:
+            root.after(100, finish_startup)
+            return
+        if result is None:
+            status.set("Ready")
+            btn.config(state="normal")
+            return
+        title, message, details = result
+        try:
+            make_tee()(f"FAILED: {message}\n{details}")
+        except OSError as log_exc:
+            message += f"\n\nCould not write log.log: {log_exc}"
+        messagebox.showerror(title, message, parent=root)
+        root.destroy()
+
+    threading.Thread(target=check_dependencies, daemon=True).start()
+    root.after(100, finish_startup)
     root.mainloop()
 
 
 if __name__ == "__main__":
+    ensure_standard_handles()
     if "--cli" in sys.argv:
         try:
+            try:
+                check_word_available()
+                check_browser_available()
+            except RuntimeError as exc:
+                make_tee()(f"FAILED: {exc}")
+                raise
             run_pipeline(ask_login=lambda: input("Log in in the browser, then press Enter here... "))
         except Exception as exc:   # already written to the log file by run_pipeline
             sys.exit(f"ERROR: {exc}")   # friendly message instead of a traceback
