@@ -1,0 +1,10 @@
+{
+  "template": "",
+  "title": "",
+  "page": 4,
+  "image_width_cm": 13.0,
+  "manual_login": false,
+  "skip_sources": [
+    "FDS"
+  ]
+}

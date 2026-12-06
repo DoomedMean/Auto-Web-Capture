@@ -1,0 +1,22 @@
+# Python bytecode and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Local run output
+/Project/
+/log.log
+/result.txt
+*.log
+
+# Test and tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Windows and Microsoft Word temporary files
+Thumbs.db
+Desktop.ini
+~$*.docx
