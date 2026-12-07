@@ -22,9 +22,8 @@ Page layout assumed by the capture logic (MWUI dlog.do page):
         <dl><dt>Label</dt><dd>value</dd> ... <dt>Raw</dt><dd>SOAP raw</dd></dl>
     </div>
 Every log entry on the page is handed to a capture function in the `handlers/`
-folder (incoming_first, outgoing_http_raw, incoming_http_raw, outgoing_last,
-dsp_abcs_request, dsp_abcs_response, other). The function decides which
-"from label -> to label" regions are screenshotted.
+folder (incoming_first, dsp_abcs_request, dsp_abcs_response, other, other_raw).
+The function decides which "from label -> to label" regions are screenshotted.
 See handlers/__init__.py to add a new one.
 """
 import json

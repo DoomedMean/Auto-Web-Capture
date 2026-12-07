@@ -3,7 +3,7 @@ Handler registry.
 
 Every module in this folder is ONE capture function. A module must define:
     NAME          - short name used in the screenshot file name
-    MATCH_ROLE    - "first" / "last" (position of the entry on the page) or None
+    MATCH_ROLE    - "first" (position of the entry on the page) or None
     MATCH_TYPE    - value of the entry's "Type" field (ex. "dsp-abcs-request") or None
     MATCH_DIR     - optional: also require this "Dir" value ("I" incoming / "O" outgoing)
     build_regions(entry) -> list of (suffix, start_label, end_label[, from_line])
@@ -15,7 +15,7 @@ Each returned region becomes ONE screenshot, from the top of start_label
 to the bottom of end_label.
 
 Dispatch order (see pick_handler):
-    1. role   -> incoming_first (first entry) / outgoing_last (last entry)
+    1. role   -> incoming_first (first entry)
     2. type   -> dsp_abcs_request, dsp_abcs_response, ... (exact Type match)
     3. label  -> other_raw.py (entry has a Raw field)
     4. else   -> other.py
