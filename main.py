@@ -14,6 +14,7 @@ Files:
     main.py      - browser capture, Word injection, GUI/CLI (this file)
     config.json  - settings (template, title, page, ...); template file sits next to it
     endpoints.txt - one endpoint per line; endpoint N -> case N after the start page
+    cases.txt      - one case title per line, in endpoint order
     handlers/    - one capture function per file, called from main.py
 
 Page layout assumed by the capture logic (MWUI dlog.do page):
@@ -51,6 +52,7 @@ APP_DIR = Path(sys.argv[0] if COMPILED else __file__).resolve().parent
 DATA_DIR = Path(os.environ["LOCALAPPDATA"]) / "AutoWebCapture" if COMPILED else APP_DIR
 CONFIG_FILE = DATA_DIR / "config.json"
 ENDPOINTS_FILE = DATA_DIR / "endpoints.txt"
+CASES_FILE = DATA_DIR / "cases.txt"
 DEFAULT_CONFIG = {
     "template": "", "title": "", "page": 4, "image_width_cm": 13.0,
     "manual_login": False, "skip_sources": ["FDS"],
@@ -161,6 +163,18 @@ def save_config(cfg):
     CONFIG_FILE.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def ensure_cli_input_files():
+    """Create missing CLI input files without modifying existing ones."""
+    for path in (ENDPOINTS_FILE, CASES_FILE):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open("x", encoding="utf-8"):
+                pass
+        except FileExistsError:
+            if not path.is_file():
+                raise
+
+
 def load_endpoints():
     """Read endpoints.txt: one source per line, blank lines ignored."""
     if not ENDPOINTS_FILE.exists():
@@ -171,6 +185,18 @@ def load_endpoints():
 def save_endpoints(endpoints):
     ENDPOINTS_FILE.parent.mkdir(parents=True, exist_ok=True)
     ENDPOINTS_FILE.write_text("\n".join(endpoints) + "\n", encoding="utf-8")
+
+
+def load_case_titles():
+    """Read case titles, retaining blank lines to keep endpoint positions aligned."""
+    if not CASES_FILE.exists():
+        return []
+    return [line.strip() for line in CASES_FILE.read_text(encoding="utf-8").splitlines()]
+
+
+def save_case_titles(titles):
+    CASES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CASES_FILE.write_text("\n".join(titles) + ("\n" if titles else ""), encoding="utf-8")
 
 
 def safe_name(text):
@@ -445,15 +471,15 @@ try {
 
 def case_row(tbl):
     """
-    Row index holding the case number ("1.1") of a case table, or None.
+    Row index holding the case number ("1", "1.1", "1.1.1", etc.), or None.
     Two layouts exist: with a header row (case number in row 1, 4 rows)
     and compact (case number in row 0, 3 rows: title / result / expected).
     """
     n = len(tbl.rows)
-    if n >= 4 and re.fullmatch(r"\d+\.\d+", tbl.cell(1, 0).text.strip()):
-        return 1
-    if n == 3 and re.fullmatch(r"\d+\.\d+", tbl.cell(0, 0).text.strip()):
+    if n >= 3 and re.fullmatch(r"\d+(?:\.\d+)*", tbl.cell(0, 0).text.strip()):
         return 0
+    if n >= 4 and re.fullmatch(r"\d+(?:\.\d+)*", tbl.cell(1, 0).text.strip()):
+        return 1
     return None
 
 
@@ -471,7 +497,6 @@ def find_tables_by_page(doc):
         elif el.tag == qn("w:tbl"):
             from docx.table import Table
             tbl = Table(el, doc)
-            # case tables have a case number like "1.1" in row 2, column 1
             if case_row(tbl) is not None:
                 pages.setdefault(page, []).append(tbl)
     return pages
@@ -489,12 +514,13 @@ def get_case_table(doc, page_no, offset=0):
 
 
 def increment_case_number(tbl):
-    """Return the next case number, incrementing the number after the period."""
+    """Return the next case number, incrementing its final component."""
     row = case_row(tbl)
-    match = re.fullmatch(r"(\d+)\.(\d+)", tbl.cell(row, 0).text.strip())
-    if not match:
+    if row is None:
         raise RuntimeError("Cannot create another case because the last case number is invalid")
-    return f"{match.group(1)}.{int(match.group(2)) + 1}"
+    parts = tbl.cell(row, 0).text.strip().split(".")
+    parts[-1] = str(int(parts[-1]) + 1).zfill(len(parts[-1]))
+    return ".".join(parts)
 
 
 def append_case_table(doc, template_tbl, case_no):
@@ -533,6 +559,19 @@ def ensure_case_tables(doc, page_no, required_count, log):
         case_no = increment_case_number(tables[-1])
         tables.append(append_case_table(doc, template_tbl, case_no))
         log(f"Added case {case_no} on a new page (copied from {template_tbl.cell(case_row(template_tbl), 0).text.strip()})")
+
+
+def set_case_title(tbl, title):
+    """Replace only the case title, retaining the first run's formatting."""
+    cell = tbl.cell(case_row(tbl), 1)
+    for paragraph in cell.paragraphs:
+        for run in paragraph.runs:
+            run.text = ""
+    paragraph = cell.paragraphs[0]
+    if paragraph.runs:
+        paragraph.runs[0].text = title
+    else:
+        paragraph.add_run(title)
 
 
 def inject_images(tbl, images, width_cm, log):
@@ -607,6 +646,7 @@ def run_pipeline(cfg=None, endpoints=None, log=print, ask_login=None):
 def _run_pipeline(cfg, endpoints, log, ask_login, ctx):
     """Endpoint i goes to the i-th case after cfg['page'], with its own screenshot sub-folder and reff."""
     endpoints = endpoints if endpoints is not None else load_endpoints()
+    case_titles = load_case_titles()
     log(f"Endpoints: {endpoints}")
     if not endpoints:
         raise ValueError("Endpoints is empty, please put at least one endpoint (URL or .html file), one per line")
@@ -629,6 +669,8 @@ def _run_pipeline(cfg, endpoints, log, ask_login, ctx):
     log(f"Project folder: {project_dir}")
     if ENDPOINTS_FILE.exists():
         shutil.copy2(ENDPOINTS_FILE, project_dir / ENDPOINTS_FILE.name)   # keep the endpoints used for this run
+    if CASES_FILE.exists():
+        shutil.copy2(CASES_FILE, project_dir / CASES_FILE.name)
     out_docx = project_dir / out_name
     shots_root = project_dir / "Screenshots"                # parent of per-endpoint folders
 
@@ -636,6 +678,9 @@ def _run_pipeline(cfg, endpoints, log, ask_login, ctx):
     apply_title(doc, title, out_name)
     enable_field_updates_on_open(doc)
     ensure_case_tables(doc, int(cfg["page"]), len(endpoints), log)
+    for i in range(len(endpoints)):
+        set_case_title(get_case_table(doc, int(cfg["page"]), i),
+                       case_titles[i] if i < len(case_titles) else "")
     results = []   # one line per endpoint for result.txt
     for i, source in enumerate(endpoints):
         n = i + 1
@@ -691,9 +736,12 @@ def run_gui():
         messagebox.showerror("Error", str(exc), parent=root)
         root.destroy()
         return
-    root.deiconify()
     root.title("Auto Web Capture")
-    root.geometry("640x480")
+    width, height = 800, 600
+    x = max((root.winfo_screenwidth() - width) // 2, 0)
+    y = max((root.winfo_screenheight() - height) // 2, 0)
+    root.geometry(f"{width}x{height}+{x}+{y}")
+    root.deiconify()
 
     # ---- settings fields -------------------------------------------------
     form = ttk.Frame(root, padding=8)
@@ -720,8 +768,12 @@ def run_gui():
     ep_box = tk.Text(form, height=4, width=80)
     ep_box.grid(row=len(rows), column=1, sticky="we", padx=4)
     ep_box.insert("1.0", "\n".join(load_endpoints()))
+    ttk.Label(form, text="Case titles (one per endpoint)").grid(row=len(rows) + 1, column=0, sticky="nw", pady=2)
+    case_box = tk.Text(form, height=4, width=80)
+    case_box.grid(row=len(rows) + 1, column=1, sticky="we", padx=4)
+    case_box.insert("1.0", "\n".join(load_case_titles()))
     ttk.Checkbutton(form, text="Visible browser: let me log in first (internal website)",
-                    variable=vars_["manual_login"]).grid(row=len(rows) + 1, column=1, sticky="w")
+                    variable=vars_["manual_login"]).grid(row=len(rows) + 2, column=1, sticky="w")
     form.columnconfigure(1, weight=1)
 
     # ---- log + run -------------------------------------------------------
@@ -747,6 +799,8 @@ def run_gui():
         save_config(c)
         eps = [l.strip() for l in ep_box.get("1.0", "end").splitlines() if l.strip()]
         save_endpoints(eps)
+        titles_text = case_box.get("1.0", "end-1c")
+        save_case_titles([line.strip() for line in titles_text.split("\n")] if titles_text else [])
         return c, eps
 
     def on_run():
@@ -813,6 +867,7 @@ if __name__ == "__main__":
     ensure_standard_handles()
     if "--cli" in sys.argv:
         try:
+            ensure_cli_input_files()
             try:
                 check_word_available()
                 check_browser_available()

@@ -1,3 +1,5 @@
+import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,15 +55,63 @@ class CompiledSettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "settings" / "config.json"
             endpoints = config.with_name("endpoints.txt")
+            cases = config.with_name("cases.txt")
             with patch.object(main, "COMPILED", True), \
                  patch.object(main, "CONFIG_FILE", config), \
-                 patch.object(main, "ENDPOINTS_FILE", endpoints):
+                 patch.object(main, "ENDPOINTS_FILE", endpoints), \
+                 patch.object(main, "CASES_FILE", cases):
                 settings = main.load_config()
                 settings["title"] = "Example"
                 main.save_config(settings)
                 main.save_endpoints(["one.html"])
+                main.save_case_titles(["Normal Payment"])
                 self.assertEqual(main.load_config()["title"], "Example")
                 self.assertEqual(main.load_endpoints(), ["one.html"])
+                self.assertEqual(main.load_case_titles(), ["Normal Payment"])
+
+
+class CliInputTests(unittest.TestCase):
+    def test_creates_missing_files_without_changing_existing_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory) / "settings"
+            endpoints = data / "endpoints.txt"
+            cases = data / "cases.txt"
+            with patch.object(main, "ENDPOINTS_FILE", endpoints), patch.object(main, "CASES_FILE", cases):
+                main.ensure_cli_input_files()
+                self.assertEqual(endpoints.read_bytes(), b"")
+                self.assertEqual(cases.read_bytes(), b"")
+                endpoints.write_text("one.html\n", encoding="utf-8")
+                cases.write_text("Normal Payment\n", encoding="utf-8")
+                main.ensure_cli_input_files()
+                self.assertEqual(endpoints.read_text(encoding="utf-8"), "one.html\n")
+                self.assertEqual(cases.read_text(encoding="utf-8"), "Normal Payment\n")
+
+    def test_creates_only_the_missing_file(self):
+        for existing_name in ("endpoints.txt", "cases.txt"):
+            with self.subTest(existing_name=existing_name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                existing = root / existing_name
+                existing.write_text("existing\n", encoding="utf-8")
+                with patch.object(main, "ENDPOINTS_FILE", root / "endpoints.txt"), \
+                     patch.object(main, "CASES_FILE", root / "cases.txt"):
+                    main.ensure_cli_input_files()
+                self.assertEqual(existing.read_text(encoding="utf-8"), "existing\n")
+                missing_name = "cases.txt" if existing_name == "endpoints.txt" else "endpoints.txt"
+                self.assertEqual((root / missing_name).read_bytes(), b"")
+
+    def test_cli_creates_files_before_dependency_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "main.py"
+            shutil.copy2(main.__file__, script)
+            failure = subprocess.CompletedProcess([], 1, "", "Word unavailable")
+            with patch.object(sys, "argv", [str(script), "--cli"]), \
+                 patch("subprocess.run", return_value=failure), \
+                 self.assertRaisesRegex(SystemExit, "Word unavailable"):
+                runpy.run_path(str(script), run_name="__main__")
+            self.assertEqual((root / "endpoints.txt").read_bytes(), b"")
+            self.assertEqual((root / "cases.txt").read_bytes(), b"")
+            self.assertFalse((root / "case.txt").exists())
 
 
 class BrowserStartupTests(unittest.TestCase):
@@ -88,6 +138,8 @@ class GuiStartupTests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         self.root = stack.enter_context(patch("tkinter.Tk")).return_value
+        self.root.winfo_screenwidth.return_value = 1920
+        self.root.winfo_screenheight.return_value = 1080
         self.buttons = stack.enter_context(patch("tkinter.ttk.Button"))
         for name in ("Frame", "Label", "Entry", "Checkbutton"):
             stack.enter_context(patch(f"tkinter.ttk.{name}"))
@@ -99,14 +151,15 @@ class GuiStartupTests(unittest.TestCase):
             return var
 
         stack.enter_context(patch("tkinter.StringVar", side_effect=string_var))
-        for name in ("BooleanVar", "Text"):
-            stack.enter_context(patch(f"tkinter.{name}"))
+        stack.enter_context(patch("tkinter.BooleanVar"))
+        self.text = stack.enter_context(patch("tkinter.Text"))
         self.dialog = stack.enter_context(patch("tkinter.filedialog.askopenfilename"))
         self.error = stack.enter_context(patch("tkinter.messagebox.showerror"))
         self.thread = stack.enter_context(patch("main.threading.Thread"))
         self.logger = stack.enter_context(patch("main.make_tee")).return_value
         stack.enter_context(patch("main.load_config", return_value=main.DEFAULT_CONFIG))
         stack.enter_context(patch("main.load_endpoints", return_value=[]))
+        stack.enter_context(patch("main.load_case_titles", return_value=[]))
         self.word = stack.enter_context(patch("main.check_word_available"))
         self.browser = stack.enter_context(patch("main.check_browser_available"))
 
@@ -124,6 +177,19 @@ class GuiStartupTests(unittest.TestCase):
         self.buttons.return_value.config.assert_called_once_with(state="normal")
         self.word.assert_called_once()
         self.browser.assert_called_once()
+
+    def test_gui_is_centered_before_being_shown(self):
+        main.run_gui()
+        self.root.geometry.assert_called_once_with("800x600+560+240")
+        calls = self.root.method_calls
+        self.assertLess(calls.index(unittest.mock.call.geometry("800x600+560+240")),
+                        calls.index(unittest.mock.call.deiconify()))
+
+    def test_small_screen_starts_at_top_left(self):
+        self.root.winfo_screenwidth.return_value = 640
+        self.root.winfo_screenheight.return_value = 480
+        main.run_gui()
+        self.root.geometry.assert_called_once_with("800x600+0+0")
 
     def test_dependency_errors_are_logged_and_shown(self):
         for failure, title, check in (
@@ -149,6 +215,20 @@ class GuiStartupTests(unittest.TestCase):
         browse()
         self.dialog.assert_called_once_with(parent=self.root, filetypes=[("Word documents", "*.docx")])
         template.set.assert_called_once_with("existing.docx")
+
+    def test_gui_saves_case_titles_including_blank_lines(self):
+        boxes = [Mock(), Mock(), Mock()]
+        self.text.side_effect = boxes
+        boxes[0].get.return_value = "one\ntwo\nthree\n"
+        boxes[1].get.return_value = "Normal Payment\n\nOther"
+        with patch("main.save_config"), patch("main.save_endpoints") as save_endpoints, \
+             patch("main.save_case_titles") as save_titles:
+            main.run_gui()
+            self.variables[2].get.return_value = "1"
+            self.variables[3].get.return_value = "13"
+            self.buttons.call_args_list[-1].kwargs["command"]()
+        save_endpoints.assert_called_once_with(["one", "two", "three"])
+        save_titles.assert_called_once_with(["Normal Payment", "", "Other"])
 
 
 if __name__ == "__main__":
