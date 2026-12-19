@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import ExitStack
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -56,18 +57,22 @@ class CompiledSettingsTests(unittest.TestCase):
             config = Path(directory) / "settings" / "config.json"
             endpoints = config.with_name("endpoints.txt")
             cases = config.with_name("cases.txt")
+            remarks = config.with_name("remarks.txt")
             with patch.object(main, "COMPILED", True), \
                  patch.object(main, "CONFIG_FILE", config), \
                  patch.object(main, "ENDPOINTS_FILE", endpoints), \
-                 patch.object(main, "CASES_FILE", cases):
+                 patch.object(main, "CASES_FILE", cases), \
+                 patch.object(main, "REMARKS_FILE", remarks):
                 settings = main.load_config()
                 settings["title"] = "Example"
                 main.save_config(settings)
                 main.save_endpoints(["one.html"])
                 main.save_case_titles(["Normal Payment"])
+                main.save_remarks(["Remark"])
                 self.assertEqual(main.load_config()["title"], "Example")
                 self.assertEqual(main.load_endpoints(), ["one.html"])
                 self.assertEqual(main.load_case_titles(), ["Normal Payment"])
+                self.assertEqual(main.load_remarks(), ["Remark"])
 
 
 class CliInputTests(unittest.TestCase):
@@ -76,28 +81,34 @@ class CliInputTests(unittest.TestCase):
             data = Path(directory) / "settings"
             endpoints = data / "endpoints.txt"
             cases = data / "cases.txt"
-            with patch.object(main, "ENDPOINTS_FILE", endpoints), patch.object(main, "CASES_FILE", cases):
+            remarks = data / "remarks.txt"
+            with patch.object(main, "ENDPOINTS_FILE", endpoints), patch.object(main, "CASES_FILE", cases), \
+                 patch.object(main, "REMARKS_FILE", remarks):
                 main.ensure_cli_input_files()
                 self.assertEqual(endpoints.read_bytes(), b"")
                 self.assertEqual(cases.read_bytes(), b"")
+                self.assertEqual(remarks.read_bytes(), b"")
                 endpoints.write_text("one.html\n", encoding="utf-8")
                 cases.write_text("Normal Payment\n", encoding="utf-8")
+                remarks.write_text("Remark\n", encoding="utf-8")
                 main.ensure_cli_input_files()
                 self.assertEqual(endpoints.read_text(encoding="utf-8"), "one.html\n")
                 self.assertEqual(cases.read_text(encoding="utf-8"), "Normal Payment\n")
+                self.assertEqual(remarks.read_text(encoding="utf-8"), "Remark\n")
 
     def test_creates_only_the_missing_file(self):
-        for existing_name in ("endpoints.txt", "cases.txt"):
+        for existing_name in ("endpoints.txt", "cases.txt", "remarks.txt"):
             with self.subTest(existing_name=existing_name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 existing = root / existing_name
                 existing.write_text("existing\n", encoding="utf-8")
                 with patch.object(main, "ENDPOINTS_FILE", root / "endpoints.txt"), \
-                     patch.object(main, "CASES_FILE", root / "cases.txt"):
+                     patch.object(main, "CASES_FILE", root / "cases.txt"), \
+                     patch.object(main, "REMARKS_FILE", root / "remarks.txt"):
                     main.ensure_cli_input_files()
                 self.assertEqual(existing.read_text(encoding="utf-8"), "existing\n")
-                missing_name = "cases.txt" if existing_name == "endpoints.txt" else "endpoints.txt"
-                self.assertEqual((root / missing_name).read_bytes(), b"")
+                for missing_name in {"endpoints.txt", "cases.txt", "remarks.txt"} - {existing_name}:
+                    self.assertEqual((root / missing_name).read_bytes(), b"")
 
     def test_cli_creates_files_before_dependency_checks(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -111,21 +122,30 @@ class CliInputTests(unittest.TestCase):
                 runpy.run_path(str(script), run_name="__main__")
             self.assertEqual((root / "endpoints.txt").read_bytes(), b"")
             self.assertEqual((root / "cases.txt").read_bytes(), b"")
+            self.assertEqual((root / "remarks.txt").read_bytes(), b"")
             self.assertFalse((root / "case.txt").exists())
 
 
 class BrowserStartupTests(unittest.TestCase):
-    def test_falls_back_to_chrome_if_edge_is_unavailable(self):
+    def test_uses_chrome_first_when_available(self):
         playwright = Mock()
         browser = Mock()
-        playwright.chromium.launch.side_effect = [PlaywrightError("Edge missing"), browser]
+        playwright.chromium.launch.return_value = browser
+        self.assertIs(main.launch_installed_browser(playwright, headless=True), browser)
+        playwright.chromium.launch.assert_called_once_with(channel="chrome", headless=True)
+
+    def test_falls_back_to_edge_if_chrome_is_unavailable(self):
+        playwright = Mock()
+        browser = Mock()
+        playwright.chromium.launch.side_effect = [PlaywrightError("Chrome missing"), browser]
         self.assertIs(main.launch_installed_browser(playwright, headless=True), browser)
         self.assertEqual(playwright.chromium.launch.call_count, 2)
-        self.assertEqual(playwright.chromium.launch.call_args.kwargs["channel"], "chrome")
+        self.assertEqual(playwright.chromium.launch.call_args_list[0].kwargs["channel"], "chrome")
+        self.assertEqual(playwright.chromium.launch.call_args_list[1].kwargs["channel"], "msedge")
 
     def test_reports_both_browser_errors(self):
         playwright = Mock()
-        playwright.chromium.launch.side_effect = [PlaywrightError("Edge missing"), PlaywrightError("Chrome missing")]
+        playwright.chromium.launch.side_effect = [PlaywrightError("Chrome missing"), PlaywrightError("Edge missing")]
         with self.assertRaises(RuntimeError) as error:
             main.launch_installed_browser(playwright, headless=True)
         self.assertIn("Edge missing", str(error.exception))
@@ -141,8 +161,13 @@ class GuiStartupTests(unittest.TestCase):
         self.root.winfo_screenwidth.return_value = 1920
         self.root.winfo_screenheight.return_value = 1080
         self.buttons = stack.enter_context(patch("tkinter.ttk.Button"))
-        for name in ("Frame", "Label", "Entry", "Checkbutton"):
+        self.canvas = stack.enter_context(patch("tkinter.Canvas"))
+        self.scrollbar = stack.enter_context(patch("tkinter.ttk.Scrollbar"))
+        for name in ("Frame", "Label"):
             stack.enter_context(patch(f"tkinter.ttk.{name}"))
+        stack.enter_context(patch("tkinter.font.nametofont"))
+        self.entries = stack.enter_context(patch("tkinter.ttk.Entry"))
+        self.checkbuttons = stack.enter_context(patch("tkinter.ttk.Checkbutton"))
         self.variables = []
 
         def string_var(**kwargs):
@@ -157,17 +182,22 @@ class GuiStartupTests(unittest.TestCase):
         self.error = stack.enter_context(patch("tkinter.messagebox.showerror"))
         self.thread = stack.enter_context(patch("main.threading.Thread"))
         self.logger = stack.enter_context(patch("main.make_tee")).return_value
-        stack.enter_context(patch("main.load_config", return_value=main.DEFAULT_CONFIG))
+        stack.enter_context(patch("main.load_config", side_effect=lambda: deepcopy(main.DEFAULT_CONFIG)))
         stack.enter_context(patch("main.load_endpoints", return_value=[]))
         stack.enter_context(patch("main.load_case_titles", return_value=[]))
+        stack.enter_context(patch("main.load_remarks", return_value=[]))
+        self.save_remarks = stack.enter_context(patch("main.save_remarks"))
         self.word = stack.enter_context(patch("main.check_word_available"))
         self.browser = stack.enter_context(patch("main.check_browser_available"))
+
+    def button(self, text):
+        return next(call for call in self.buttons.call_args_list if call.kwargs.get("text") == text)
 
     def test_gui_is_shown_while_checks_run_and_enables_capture_afterwards(self):
         main.run_gui()
         self.root.deiconify.assert_called_once()
         self.root.mainloop.assert_called_once()
-        capture = self.buttons.call_args_list[-1]
+        capture = self.button("Capture & Inject into Word")
         self.assertEqual(capture.kwargs["state"], "disabled")
         finish = self.root.after.call_args.args[1]
         finish()
@@ -180,16 +210,16 @@ class GuiStartupTests(unittest.TestCase):
 
     def test_gui_is_centered_before_being_shown(self):
         main.run_gui()
-        self.root.geometry.assert_called_once_with("800x600+560+240")
+        self.root.geometry.assert_called_once_with("800x510+560+285")
         calls = self.root.method_calls
-        self.assertLess(calls.index(unittest.mock.call.geometry("800x600+560+240")),
+        self.assertLess(calls.index(unittest.mock.call.geometry("800x510+560+285")),
                         calls.index(unittest.mock.call.deiconify()))
 
     def test_small_screen_starts_at_top_left(self):
         self.root.winfo_screenwidth.return_value = 640
         self.root.winfo_screenheight.return_value = 480
         main.run_gui()
-        self.root.geometry.assert_called_once_with("800x600+0+0")
+        self.root.geometry.assert_called_once_with("800x510+0+0")
 
     def test_dependency_errors_are_logged_and_shown(self):
         for failure, title, check in (
@@ -216,19 +246,208 @@ class GuiStartupTests(unittest.TestCase):
         self.dialog.assert_called_once_with(parent=self.root, filetypes=[("Word documents", "*.docx")])
         template.set.assert_called_once_with("existing.docx")
 
-    def test_gui_saves_case_titles_including_blank_lines(self):
-        boxes = [Mock(), Mock(), Mock()]
+    def test_css_browse_filters_and_saves_selection(self):
+        with patch("main.save_config") as save:
+            main.run_gui()
+            self.dialog.return_value = "style.css"
+            self.buttons.call_args_list[1].kwargs["command"]()
+        self.dialog.assert_called_with(parent=self.root, filetypes=[("CSS files", "*.css")])
+        self.variables[5].set.assert_called_once_with("style.css")
+        save.assert_called_once()
+
+    def test_css_controls_follow_checkbox_and_preserve_path(self):
+        booleans = [Mock() for _ in range(6)]
+        booleans[2].get.return_value = False
+        with patch("tkinter.BooleanVar", side_effect=booleans), patch("main.save_config"):
+            main.run_gui()
+            self.entries.return_value.state.assert_called_with(["disabled"])
+            self.buttons.return_value.state.assert_called_with(["disabled"])
+            booleans[2].get.return_value = True
+            self.checkbuttons.call_args_list[1].kwargs["command"]()
+            self.entries.return_value.state.assert_called_with(["!disabled"])
+            self.buttons.return_value.state.assert_called_with(["!disabled"])
+            self.variables[5].set.assert_not_called()
+
+    def test_window_scrollbar_supports_mouse_wheel_without_hijacking_text(self):
+        main.run_gui()
+        self.scrollbar.assert_called_once_with(self.root, orient="vertical",
+                                               command=self.canvas.return_value.yview)
+        scroll = self.root.bind_all.call_args.args[1]
+        event = Mock(delta=-120)
+        event.widget.winfo_class.return_value = "TLabel"
+        scroll(event)
+        self.canvas.return_value.yview_scroll.assert_called_once_with(1, "units")
+        event.widget.winfo_class.return_value = "Text"
+        scroll(event)
+        self.canvas.return_value.yview_scroll.assert_called_once()
+
+    def test_open_project_folder_uses_current_title_and_reports_errors(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(main, "APP_DIR", Path(directory)), \
+             patch("main.os.startfile") as startfile, \
+             patch("tkinter.messagebox.showinfo") as info:
+            main.run_gui()
+            open_folder = self.button("Open project folder").kwargs["command"]
+            title = self.variables[1]
+            title.get.return_value = "  "
+            open_folder()
+            self.assertIn("title", info.call_args.args[1])
+            startfile.assert_not_called()
+
+            title.get.return_value = "  Example: test  "
+            folder = Path(directory) / "Project" / "Example_ test"
+            open_folder()
+            self.assertIn(str(folder), info.call_args.args[1])
+            self.assertFalse(folder.exists())
+            startfile.assert_not_called()
+
+            folder.mkdir(parents=True)
+            open_folder()
+            startfile.assert_called_once_with(str(folder))
+            startfile.side_effect = OSError("Access denied")
+            open_folder()
+            self.error.assert_called_once_with("Open project folder",
+                                               "Could not open project folder: Access denied",
+                                               parent=self.root)
+
+    def test_details_toggle_persists_visibility(self):
+        booleans = [Mock() for _ in range(6)]
+        booleans[3].get.side_effect = [False, False, False, True]
+        with patch("tkinter.BooleanVar", side_effect=booleans), patch("main.save_config") as save:
+            main.run_gui()
+            self.buttons.call_args_list[2].kwargs["command"]()
+        booleans[3].set.assert_called_once_with(True)
+        self.assertTrue(save.call_args.args[0]["show_details"])
+        self.root.geometry.assert_called_with(f"{self.root.winfo_width()}x660")
+
+    def test_website_css_checkbox_is_persisted_and_manual_login_is_hidden(self):
+        booleans = [Mock() for _ in range(6)]
+        booleans[4].get.return_value = True
+        with patch("tkinter.BooleanVar", side_effect=booleans), patch("main.save_config") as save:
+            main.run_gui()
+            self.checkbuttons.call_args_list[2].kwargs["command"]()
+        self.assertTrue(save.call_args.args[0]["disable_website_css"])
+        labels = [call.kwargs["text"] for call in self.checkbuttons.call_args_list]
+        self.assertIn("Do not use website CSS", labels)
+        self.assertFalse(any("Visible browser" in label for label in labels))
+
+    def test_image_dimensions_are_saved_and_split_checkbox_is_removed(self):
+        with patch("main.save_config") as save:
+            main.run_gui()
+            labels = [call.kwargs["text"] for call in self.checkbuttons.call_args_list]
+            self.assertNotIn("Split oversize image", labels)
+            self.variables[3].get.return_value = "15"
+            self.entries.return_value.bind.call_args_list[0].args[1](None)
+            self.assertEqual(save.call_args.args[0]["image_width_cm"], 15)
+            self.variables[4].get.return_value = "20"
+            self.entries.return_value.bind.call_args_list[1].args[1](None)
+            self.assertEqual(save.call_args.args[0]["image_height_cm"], 20)
+            previous_calls = save.call_count
+            self.variables[4].get.return_value = "nan"
+            self.entries.return_value.bind.call_args_list[1].args[1](None)
+            self.assertEqual(save.call_count, previous_calls)
+            self.error.assert_called()
+
+    def test_gui_saves_case_titles_and_remarks_including_blank_lines(self):
+        boxes = [Mock(), Mock(), Mock(), Mock()]
         self.text.side_effect = boxes
         boxes[0].get.return_value = "one\ntwo\nthree\n"
         boxes[1].get.return_value = "Normal Payment\n\nOther"
+        boxes[2].get.return_value = "  Transaksi berhasil dengan reff: (#RRN) TEST saja  \n\nThird"
         with patch("main.save_config"), patch("main.save_endpoints") as save_endpoints, \
              patch("main.save_case_titles") as save_titles:
             main.run_gui()
             self.variables[2].get.return_value = "1"
             self.variables[3].get.return_value = "13"
-            self.buttons.call_args_list[-1].kwargs["command"]()
+            self.variables[4].get.return_value = "18"
+            self.button("Capture & Inject into Word").kwargs["command"]()
         save_endpoints.assert_called_once_with(["one", "two", "three"])
         save_titles.assert_called_once_with(["Normal Payment", "", "Other"])
+        self.save_remarks.assert_called_once_with(["  Transaksi berhasil dengan reff: (#RRN) TEST saja  ", "", "Third"])
+
+    def test_remark_placeholder_is_not_saved_and_returns_after_clear(self):
+        boxes = [Mock(), Mock(), Mock(), Mock()]
+        self.text.side_effect = boxes
+        for box in boxes:
+            box.get.return_value = ""
+        with patch("main.save_config"), patch("main.save_endpoints"), \
+             patch("main.save_case_titles"), patch("main.clear_app_settings"), \
+             patch("tkinter.messagebox.askyesno", return_value=True), \
+             patch("tkinter.messagebox.showinfo"):
+            main.run_gui()
+            self.variables[2].get.return_value = "1"
+            self.variables[3].get.return_value = "13"
+            self.variables[4].get.return_value = "18"
+            example = "Transaksi dengan reff: (#RRN)"
+            boxes[2].insert.assert_any_call("1.0", example, "placeholder")
+            capture = self.button("Capture & Inject into Word").kwargs["command"]
+            capture()
+            self.save_remarks.assert_called_with([])
+            focus_in = next(call.args[1] for call in boxes[2].bind.call_args_list
+                            if call.args[0] == "<FocusIn>")
+            focus_in(None)
+            boxes[2].delete.assert_called_with("1.0", "end")
+            boxes[2].get.return_value = "Custom (RRN)"
+            capture()
+            self.save_remarks.assert_called_with(["Custom (RRN)"])
+            boxes[2].get.return_value = ""
+            self.button("Clear cache").kwargs["command"]()
+            self.assertEqual(boxes[2].insert.call_args.args, ("1.0", example, "placeholder"))
+            capture()
+            self.save_remarks.assert_called_with([])
+
+    def test_loading_indicator_stops_after_capture_success_or_error(self):
+        boxes = [Mock(), Mock(), Mock(), Mock()]
+        self.text.side_effect = boxes
+        boxes[0].get.return_value = "one"
+        boxes[1].get.return_value = "Case"
+        boxes[2].get.return_value = ""
+        with patch("main.save_config"), patch("main.save_endpoints"), \
+             patch("main.save_case_titles"), patch("main.run_pipeline") as pipeline, \
+             patch("tkinter.ttk.Label") as labels, patch("tkinter.messagebox.showinfo"), \
+             patch("tkinter.messagebox.showerror"):
+            main.run_gui()
+            self.variables[2].get.return_value = "1"
+            self.variables[3].get.return_value = "13"
+            self.variables[4].get.return_value = "18"
+            capture = self.button("Capture & Inject into Word").kwargs["command"]
+            for failure in (None, RuntimeError("capture failed")):
+                pipeline.side_effect = failure
+                capture()
+                labels.return_value.config.assert_called_with(text="|")
+                self.thread.call_args.kwargs["target"]()
+                self.root.after.call_args.args[1]()
+                self.root.after_cancel.assert_called()
+                labels.return_value.pack_forget.assert_called()
+
+    def test_stop_confirmation_and_safe_completion(self):
+        boxes = [Mock(), Mock(), Mock(), Mock()]
+        self.text.side_effect = boxes
+        boxes[0].get.return_value = "one"
+        boxes[1].get.return_value = "Case"
+        boxes[2].get.return_value = ""
+        with patch("main.save_config"), patch("main.save_endpoints"), \
+             patch("main.save_case_titles"), patch("main.run_pipeline") as pipeline, \
+             patch("tkinter.messagebox.askyesno", side_effect=[False, True]) as confirm, \
+             patch("tkinter.messagebox.showinfo") as info:
+            main.run_gui()
+            self.root.title.assert_called_once_with("Auto Web Capture v1.1")
+            self.assertEqual(self.button("Stop").kwargs["state"], "disabled")
+            self.variables[2].get.return_value = "1"
+            self.variables[3].get.return_value = "15"
+            self.variables[4].get.return_value = "18"
+            self.button("Capture & Inject into Word").kwargs["command"]()
+            stop_button = self.button("Stop").kwargs["command"]
+            stop_button()
+            stop_button()
+            self.assertEqual(confirm.call_count, 2)
+            self.assertIn("file can be corrupt", confirm.call_args.args[1])
+            pipeline.side_effect = lambda *args: args[-1].check()
+            self.thread.call_args.kwargs["target"]()
+            self.root.after.call_args.args[1]()
+            self.assertEqual(info.call_args.args[0], "Stopped")
+            self.buttons.return_value.config.assert_any_call(state="disabled")
+            self.buttons.return_value.config.assert_any_call(state="normal")
 
 
 if __name__ == "__main__":

@@ -12,12 +12,17 @@ class BuildScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory)
             shutil.copy2(script, fixture / script.name)
+            (fixture / "default.css").write_text("default", encoding="utf-8")
             env = os.environ.copy()
             env["TEST_BUILD_SCRIPT"] = str(fixture / script.name)
             command = r"""
 function python {
     if ($args -notcontains '--onefile-tempdir-spec={CACHE_DIR}\AutoWebCapture\payload') {
         throw 'Missing onefile cache configuration.'
+    }
+    if ($args -notcontains '--include-data-files=app.ico=app.ico' -or
+        $args -notcontains '--windows-icon-from-ico=app.ico') {
+        throw 'Missing application icon configuration.'
     }
     if ($env:TEST_BUILD_FAIL -eq '1') {
         $global:LASTEXITCODE = 1
@@ -30,6 +35,11 @@ function python {
 }
 $env:TEST_BUILD_VERSION = 'first'
 & $env:TEST_BUILD_SCRIPT
+$css = Join-Path (Split-Path $env:TEST_BUILD_SCRIPT) 'build\default.css'
+if (-not (Test-Path -LiteralPath $css) -or [System.IO.File]::ReadAllText($css) -ne 'default') {
+    throw 'Default stylesheet was not copied.'
+}
+[System.IO.File]::WriteAllText($css, 'customized')
 $env:TEST_BUILD_VERSION = 'second'
 & $env:TEST_BUILD_SCRIPT
 $env:TEST_BUILD_FAIL = '1'
@@ -48,7 +58,8 @@ $global:LASTEXITCODE = 0
             self.assertEqual(result.returncode, 0, result.stderr)
             build = fixture / "build"
             self.assertEqual((build / "AutoWebCapture.exe").read_text(), "second")
-            self.assertEqual([path.name for path in build.iterdir()], ["AutoWebCapture.exe"])
+            self.assertEqual((build / "default.css").read_text(), "customized")
+            self.assertEqual({path.name for path in build.iterdir()}, {"AutoWebCapture.exe", "default.css"})
 
 
 if __name__ == "__main__":

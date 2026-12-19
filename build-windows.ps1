@@ -15,6 +15,8 @@ try {
         --enable-plugin=tk-inter `
         --playwright-include-browser=none `
         --include-package=handlers `
+        --include-data-files=app.ico=app.ico `
+        --windows-icon-from-ico=app.ico `
         --python-flag=no_docstrings `
         --remove-output `
         --output-filename=AutoWebCapture.exe `
@@ -23,6 +25,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Nuitka compilation failed.' }
 
     $stagedFile = Join-Path $stageDir 'AutoWebCapture.exe'
+    $cssFile = Join-Path $buildDir 'default.css'
+    if (-not (Test-Path -LiteralPath $cssFile)) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'default.css') -Destination $cssFile
+    }
     if (Test-Path -LiteralPath $outputFile) {
         [System.IO.File]::Replace($stagedFile, $outputFile, (Join-Path $stageDir 'previous.exe'))
     } else {

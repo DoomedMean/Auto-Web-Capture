@@ -1,2 +1,3 @@
 python-docx
 playwright
+Pillow>=9.1.0

@@ -6,9 +6,11 @@ Every module in this folder is ONE capture function. A module must define:
     MATCH_ROLE    - "first" (position of the entry on the page) or None
     MATCH_TYPE    - value of the entry's "Type" field (ex. "dsp-abcs-request") or None
     MATCH_DIR     - optional: also require this "Dir" value ("I" incoming / "O" outgoing)
-    build_regions(entry) -> list of (suffix, start_label, end_label[, from_line])
+    build_regions(entry) -> list of (suffix, start_label, end_label[, from_line[, before_line]])
     from_line (optional) = start at the code line beginning with this text (ex. "SOAP")
                            inside the start_label value, instead of at the label itself
+    before_line (optional) = stop before the first matching line after from_line;
+                             if absent, capture through the end_label value
 
 `entry` is a dict: {"id", "type", "dir", "labels": [all <dt> labels], "index", "count"}.
 Each returned region becomes ONE screenshot, from the top of start_label

@@ -2,9 +2,15 @@
   "template": "",
   "title": "",
   "page": 4,
-  "image_width_cm": 13.0,
+  "image_width_cm": 15.0,
+  "image_height_cm": 18.0,
   "manual_login": false,
   "skip_sources": [
     "FDS"
-  ]
+  ],
+  "show_details": false,
+  "custom_css_path": "default.css",
+  "update_toc": false,
+  "use_custom_css": false,
+  "disable_website_css": false
 }

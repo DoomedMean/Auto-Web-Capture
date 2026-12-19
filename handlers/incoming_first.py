@@ -14,5 +14,5 @@ def build_regions(entry):
 
 def extract(entry):
     """Values pulled from the incoming message and written into the Word file.
-    reff = retrievalReferenceNumber -> replaces 'xxxxxxxx' in 'Transaksi berhasil, reff: xxxxxxxx'."""
+    reff = retrievalReferenceNumber -> used in the default Word remark."""
     return {"reff": entry["values"].get("retrievalReferenceNumber", "")}

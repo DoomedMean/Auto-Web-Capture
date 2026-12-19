@@ -9,5 +9,5 @@ MATCH_LABEL = "Raw"   # picked when the entry has this label (checked after role
 def build_regions(entry):
     return [
         ("header", "Id", "Corellation Id"),         # Raw entries have no !code, so stop at Corellation Id
-        ("soap_raw", "Raw", "Raw", "SOAP"),         # only the SOAP part of Raw, not the whole Raw
+        ("soap_raw", "Raw", "Raw", "SOAP", "LOG"),  # stop before LOG when present
     ]
