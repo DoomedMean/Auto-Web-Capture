@@ -3,8 +3,8 @@ Auto Web Capture
 ================
 1. Opens a log page (live URL or a saved .html file) in a browser (Playwright).
 2. Takes screenshots of regions "from field A to field B" of a given log entry (by ID).
-3. Saves every screenshot into ONE folder (next to the Word template).
-4. Injects the screenshots into the Word template at the chosen page and
+3. Saves every screenshot into ONE folder (next to the Word template / Source).
+4. Injects the screenshots into the Word template / Source at the chosen page and
    saves the result as "Hasil UT <Title>.docx" in the SAME folder as the template.
 
 Run:  python main.py          (GUI)
@@ -45,19 +45,50 @@ from datetime import datetime
 from pathlib import Path
 from queue import Empty, Queue
 
-from docx import Document
-from docx.enum.table import WD_ROW_HEIGHT_RULE
-from docx.enum.text import WD_BREAK
-from docx.shared import Cm, Pt
-from docx.oxml.ns import qn
-from docx.oxml import OxmlElement
-from PIL import Image
-
-import handlers
 APP_VERSION = "1.1"
 COMPILED = "__compiled__" in globals()
 APP_DIR = Path(sys.argv[0] if COMPILED else __file__).resolve().parent
-DATA_DIR = Path(os.environ["LOCALAPPDATA"]) / "AutoWebCapture" if COMPILED else APP_DIR
+
+
+def log_startup(message):
+    with (APP_DIR / "startup.log").open("a", encoding="utf-8") as log_file:
+        log_file.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n")
+
+
+def report_startup_failure(exc):
+    message = f"Application startup failed: {exc}"
+    try:
+        log_startup(f"FAILED: {exc}\n{traceback.format_exc()}")
+    except OSError as log_exc:
+        message += f"\n\nCould not write startup.log: {log_exc}"
+    if "--cli" not in sys.argv and os.name == "nt":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, message, "Auto Web Capture", 0x10)
+
+
+if __name__ == "__main__":
+    try:
+        log_startup(f"START Auto Web Capture v{APP_VERSION}")
+    except OSError as exc:
+        report_startup_failure(exc)
+        raise
+
+try:
+    from docx import Document
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+    from docx.enum.text import WD_BREAK
+    from docx.shared import Cm, Pt
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+    from PIL import Image
+
+    import handlers
+    DATA_DIR = Path(os.environ["LOCALAPPDATA"]) / "AutoWebCapture" if COMPILED else APP_DIR
+except Exception as exc:
+    if __name__ == "__main__":
+        report_startup_failure(exc)
+    raise
+
 CONFIG_FILE = DATA_DIR / "config.json"
 ENDPOINTS_FILE = DATA_DIR / "endpoints.txt"
 CASES_FILE = DATA_DIR / "cases.txt"
@@ -652,34 +683,115 @@ def case_row(tbl):
     return None
 
 
-def find_tables_by_page(doc):
-    """
-    Map page number -> list of case tables on that page.
-    Page = 1 + number of hard page breaks before the table (the template puts
-    a page break before every case table, so this matches Word's pages).
-    """
-    pages = {}
-    page = 1
-    for el in doc.element.body:
-        if el.tag == qn("w:p"):
-            page += sum(1 for br in el.iter(W_BR) if br.get(W_TYPE) == "page")
-        elif el.tag == qn("w:tbl"):
-            from docx.table import Table
-            tbl = Table(el, doc)
-            if case_row(tbl) is not None:
-                pages.setdefault(page, []).append(tbl)
-    return pages
+def word_page_layout(docx_path, log):
+    """Read displayed page numbers and top-level table positions from Word."""
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$word = $null
+$doc = $null
+try {
+    $word = New-Object -ComObject Word.Application
+    $word.Visible = $false
+    $word.DisplayAlerts = 0
+    $doc = $word.Documents.Open($env:AUTO_WEB_CAPTURE_DOCX_PATH, $false, $true, $false)
+    [void]$doc.Repaginate()
+    $pages = @()
+    $count = $doc.ComputeStatistics(2)
+    for ($i = 1; $i -le $count; $i++) {
+        $position = $doc.GoTo(1, 1, $i)
+        $pages += [int]$position.Information(1)
+    }
+    $tables = @()
+    foreach ($table in $doc.Tables) {
+        if ($table.NestingLevel -ne 1) { continue }
+        $start = $doc.Range($table.Range.Start, $table.Range.Start)
+        $end = $doc.Range($table.Range.End - 1, $table.Range.End - 1)
+        $tables += [pscustomobject]@{
+            start = [int]$start.Information(3)
+            end = [int]$end.Information(3)
+        }
+    }
+    ConvertTo-Json -InputObject @{ pages = $pages; tables = $tables } -Depth 3 -Compress
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+} finally {
+    if ($null -ne $doc) {
+        try { $doc.Close([ref]0) } catch { [Console]::Error.WriteLine("Could not close Word document: " + $_.Exception.Message) }
+        try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($doc) } catch { [Console]::Error.WriteLine("Could not release Word document: " + $_.Exception.Message) }
+    }
+    if ($null -ne $word) {
+        try { $word.Quit([ref]0) } catch { [Console]::Error.WriteLine("Could not quit Word: " + $_.Exception.Message) }
+        try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($word) } catch { [Console]::Error.WriteLine("Could not release Word: " + $_.Exception.Message) }
+    }
+}
+"""
+    log("Reading page numbers and case positions in Microsoft Word...")
+    env = os.environ.copy()
+    env["AUTO_WEB_CAPTURE_DOCX_PATH"] = str(docx_path)
+    try:
+        completed = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180,
+            env=env, check=False, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Could not read page positions in Word: {exc}") from exc
+    if completed.returncode:
+        detail = completed.stderr.strip() or completed.stdout.strip() or f"PowerShell exited with code {completed.returncode}"
+        raise RuntimeError(f"Could not read page positions in Word: {detail}")
+    if completed.stderr.strip():
+        log(f"Word pagination warning: {completed.stderr.strip()}")
+    try:
+        return json.loads(completed.stdout)
+    except ValueError as exc:
+        raise RuntimeError("Word did not return valid page positions.") from exc
 
 
-def get_case_table(doc, page_no, offset=0):
-    """Return the case table `offset` cases after the one on page_no (raises a clear error if none)."""
-    pages = find_tables_by_page(doc)
-    if page_no not in pages:
-        raise RuntimeError(f"No case table found on page {page_no}. Pages with cases: {sorted(pages)}")
-    ordered = [t for p in sorted(pages) if p >= page_no for t in pages[p]]
-    if offset >= len(ordered):
-        raise RuntimeError(f"Not enough cases after page {page_no} for endpoint #{offset + 1}")
-    return ordered[offset]
+def select_case_tables(doc, docx_path, page_no, log):
+    """Select case tables using Word's displayed page number and document order."""
+    if page_no < 1:
+        raise ValueError("Page must be a positive integer.")
+    layout = word_page_layout(docx_path, log)
+    all_tables = doc.tables
+    try:
+        page_numbers = layout["pages"]
+        positions = layout["tables"]
+        if not isinstance(page_numbers, list) or not isinstance(positions, list):
+            raise ValueError("Expected page and table lists")
+        if len(positions) != len(all_tables):
+            raise ValueError(f"Word found {len(positions)} tables; the document contains {len(all_tables)}")
+        if any(type(number) is not int or number < 0 for number in page_numbers):
+            raise ValueError("Invalid Word page number")
+        for position in positions:
+            if (not isinstance(position, dict) or type(position.get("start")) is not int
+                    or type(position.get("end")) is not int
+                    or not 1 <= position["start"] <= position["end"] <= len(page_numbers)):
+                raise ValueError("Invalid Word table position")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(f"Could not verify Word page positions: {exc}") from exc
+
+    physical_pages = [index + 1 for index, number in enumerate(page_numbers) if number == page_no]
+    if not physical_pages:
+        raise RuntimeError(f"Page {page_no} was not found in Word's displayed page numbers.")
+    if len(physical_pages) != 1:
+        raise RuntimeError(f"Page number {page_no} occurs more than once in Word; its case is ambiguous.")
+    physical_page = physical_pages[0]
+    candidates = [
+        index for index, (table, position) in enumerate(zip(all_tables, positions))
+        if case_row(table) is not None and position["start"] <= physical_page <= position["end"]
+    ]
+    starting = [index for index in candidates if positions[index]["start"] == physical_page]
+    matches = starting or candidates
+    if not matches:
+        raise RuntimeError(f"No case table found on displayed Word page {page_no}.")
+    if len(matches) != 1:
+        raise RuntimeError(f"More than one case table matches displayed Word page {page_no}; select a different page.")
+    first = matches[0]
+    selected = [table for table in all_tables[first:] if case_row(table) is not None]
+    case_no = selected[0].cell(case_row(selected[0]), 0).text.strip()
+    log(f"Word page {page_no} (physical page {physical_page}) -> starting case {case_no}")
+    return selected
 
 
 def increment_case_number(tbl):
@@ -723,12 +835,10 @@ def append_case_table(doc, template_tbl, case_no):
     return tbl
 
 
-def ensure_case_tables(doc, page_no, required_count, log, stop=None):
+def ensure_case_tables(doc, tables, required_count, log, stop=None):
     """Number selected cases consecutively and add tables when necessary."""
-    pages = find_tables_by_page(doc)
-    tables = [tbl for page in sorted(pages) if page >= page_no for tbl in pages[page]]
     if not tables:
-        raise RuntimeError(f"No case table found on page {page_no}. Pages with cases: {sorted(pages)}")
+        raise RuntimeError("No case tables were selected.")
 
     template_tbl = tables[0]
     for index in range(1, min(len(tables), required_count)):
@@ -739,6 +849,7 @@ def ensure_case_tables(doc, page_no, required_count, log, stop=None):
         case_no = increment_case_number(tables[-1])
         tables.append(append_case_table(doc, template_tbl, case_no))
         log(f"Added case {case_no} on a new page (copied from {template_tbl.cell(case_row(template_tbl), 0).text.strip()})")
+    return tables
 
 
 def set_case_title(tbl, title):
@@ -904,21 +1015,26 @@ def _run_pipeline(cfg, endpoints, log, ask_login, ctx, stop=None):
     out_docx = project_dir / out_name
     shots_root = project_dir / "Screenshots"                # parent of per-endpoint folders
 
-    doc = Document(str(template))
+    with tempfile.TemporaryDirectory(prefix="auto-web-capture-") as directory:
+        template_copy = Path(directory) / template.name
+        shutil.copyfile(template, template_copy)
+        doc = Document(str(template_copy))
+        check_stop(stop)
+        tables = select_case_tables(doc, template_copy, int(cfg["page"]), log)
+    check_stop(stop)
     apply_title(doc, title, out_name)
     if cfg.get("update_toc", False):
         enable_field_updates_on_open(doc)
-    ensure_case_tables(doc, int(cfg["page"]), len(endpoints), log, stop)
+    ensure_case_tables(doc, tables, len(endpoints), log, stop)
     for i in range(len(endpoints)):
         check_stop(stop)
-        set_case_title(get_case_table(doc, int(cfg["page"]), i),
-                       case_titles[i] if i < len(case_titles) else "")
+        set_case_title(tables[i], case_titles[i] if i < len(case_titles) else "")
     results = []   # one line per endpoint for result.txt
     for i, source in enumerate(endpoints):
         n = i + 1
         try:
             check_stop(stop)
-            tbl = get_case_table(doc, int(cfg["page"]), i)      # next endpoint -> next case
+            tbl = tables[i]      # next endpoint -> next case
             r = case_row(tbl)
             case_no, case_title = tbl.cell(r, 0).text.strip(), tbl.cell(r, 1).text.strip()
             log(f"=== Endpoint {n}/{len(endpoints)}: {source} -> case {case_no}")
@@ -984,6 +1100,7 @@ def run_gui():
     try:
         cfg = load_config()
     except Exception as exc:   # broken config.json: log it and tell the user
+        log_startup(f"FAILED: {exc}\n{traceback.format_exc()}")
         make_tee()(f"FAILED: {exc}\n{traceback.format_exc()}")
         messagebox.showerror("Error", str(exc), parent=root)
         root.destroy()
@@ -1030,8 +1147,8 @@ def run_gui():
         "show_details": tk.BooleanVar(value=cfg["show_details"]),
         "disable_website_css": tk.BooleanVar(value=cfg["disable_website_css"]),
     }
-    rows = [("Word template", "template", True),
-            ("Word title", "title", False), ("Inject on page (1st endpoint)", "page", False),
+    rows = [("Word template / Source", "template", True),
+            ("Word title", "title", False), ("Word page number (1st endpoint)", "page", False),
             ("Width Image (cm)", "image_width_cm", False),
             ("Height Image (cm)", "image_height_cm", False)]
     for r, (label, key, browse) in enumerate(rows):
@@ -1119,7 +1236,8 @@ def run_gui():
     remarks_box.bind("<FocusOut>", show_remarks_placeholder)
     if not remarks_text:
         show_remarks_placeholder()
-    note_font = font.nametofont("TkDefaultFont", root=root).copy()
+    # note_font = font.nametofont("TkDefaultFont", root=root).copy()
+    note_font = font.nametofont("TkDefaultFont").copy()
     note_font.configure(slant="italic")
     ttk.Label(form, text="Note: use (RRN) or (#RRN) to extract retrievalReferenceNumber from image",
               font=note_font, foreground="#666666").grid(
@@ -1331,10 +1449,20 @@ def run_gui():
             root.after(100, finish_startup)
             return
         if result is None:
+            try:
+                log_startup("READY: Microsoft Word and browser checks passed")
+            except OSError as exc:
+                messagebox.showerror("Error", f"Could not write startup.log: {exc}", parent=root)
+                root.destroy()
+                return
             status.set("Ready")
             btn.config(state="normal")
             return
         title, message, details = result
+        try:
+            log_startup(f"FAILED: {message}\n{details}")
+        except OSError as log_exc:
+            message += f"\n\nCould not write startup.log: {log_exc}"
         try:
             make_tee()(f"FAILED: {message}\n{details}")
         except OSError as log_exc:
@@ -1357,18 +1485,27 @@ def run_gui():
 
 
 if __name__ == "__main__":
-    ensure_standard_handles()
-    if "--cli" in sys.argv:
-        try:
-            ensure_cli_input_files()
+    try:
+        ensure_standard_handles()
+        if "--cli" in sys.argv:
             try:
-                check_word_available()
-                check_browser_available()
-            except RuntimeError as exc:
-                make_tee()(f"FAILED: {exc}")
-                raise
-            run_pipeline(ask_login=lambda: input("Log in in the browser, then press Enter here... "))
-        except Exception as exc:   # already written to the log file by run_pipeline
-            sys.exit(f"ERROR: {exc}")   # friendly message instead of a traceback
-    else:
-        run_gui()
+                ensure_cli_input_files()
+                try:
+                    check_word_available()
+                    check_browser_available()
+                except RuntimeError as exc:
+                    make_tee()(f"FAILED: {exc}")
+                    raise
+                log_startup("READY: Microsoft Word and browser checks passed")
+            except Exception as exc:
+                log_startup(f"FAILED: {exc}\n{traceback.format_exc()}")
+                sys.exit(f"ERROR: {exc}")
+            try:
+                run_pipeline(ask_login=lambda: input("Log in in the browser, then press Enter here... "))
+            except Exception as exc:   # already written to the log file by run_pipeline
+                sys.exit(f"ERROR: {exc}")   # friendly message instead of a traceback
+        else:
+            run_gui()
+    except Exception as exc:
+        report_startup_failure(exc)
+        raise

@@ -15,7 +15,7 @@ After building the current source, copy `build\AutoWebCapture.exe` and `build\de
 
 The first launch extracts application files into the user's local cache; later launches reuse them. The GUI opens while it checks Word and the browser, and capture becomes available once the checks finish. If Word or both browsers cannot start, the app writes the error to `log.log` and closes when OK is clicked.
 
-The GUI starts with built-in defaults; no existing configuration files need to be distributed. It saves `config.json`, `endpoints.txt`, `cases.txt`, and `remarks.txt` in `%LOCALAPPDATA%\AutoWebCapture` as settings and lists are saved. The default CSS path points to `default.css` beside the executable. The details visibility, CSS path and checkboxes are saved when changed; other settings and lists are saved when a capture is started. Select a Word template in the GUI. Output and logs are created next to the executable, so put it in a writable folder (for example, under Documents, not Program Files). Relative HTML paths are resolved relative to the executable. A console can run `AutoWebCapture.exe --cli` after the settings and endpoints have been saved.
+The GUI starts with built-in defaults; no existing configuration files need to be distributed. It saves `config.json`, `endpoints.txt`, `cases.txt`, and `remarks.txt` in `%LOCALAPPDATA%\AutoWebCapture` as settings and lists are saved. The default CSS path points to `default.css` beside the executable. The details visibility, CSS path and checkboxes are saved when changed; other settings and lists are saved when a capture is started. Select a Word template / Source in the GUI. Output and logs are created next to the executable, so put it in a writable folder (for example, under Documents, not Program Files). Relative HTML paths are resolved relative to the executable. A console can run `AutoWebCapture.exe --cli` after the settings and endpoints have been saved.
 
 The build warns that Windows runtime DLLs could not be bundled. If the application reports a missing Visual C++ runtime DLL such as `VCRUNTIME140.dll`, install the latest [Microsoft Visual C++ v14 Redistributable for x64](https://aka.ms/vc14/vc_redist.x64.exe) from [Microsoft's official instructions](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). It is not included in the distribution.
 
@@ -53,9 +53,9 @@ Keep the Word template in the project directory. Set the template name in `confi
 
 ### Configure `config.json`
 
-- `template`: Word template filename, relative to the project directory.
+- `template`: Word template / Source filename, relative to the project directory.
 - `title`: title used in the generated document and output folder.
-- `page`: page number containing the first case table to fill.
+- `page`: displayed Word page number containing the first case table to fill.
 - `image_width_cm`: width of each inserted screenshot in centimeters (GUI: **Width Image**); defaults to 15.
 - `image_height_cm`: maximum height of each image part in centimeters (GUI: **Height Image**); defaults to 18.
 - `manual_login`: set to `true` to open a visible browser and pause for login; set to `false` for headless capture. This setting is currently hidden in the GUI and remains available through the configuration.
@@ -72,7 +72,9 @@ When running from source, the GUI saves changes back to `config.json`.
 
 Add one source per line, in the order to process them. A source can be a page URL or a path to a saved HTML file. Blank lines are ignored.
 
-Each source is assigned to a case table starting at the configured `page`, proceeding through the following cases in document order. The app copies additional case tables when needed.
+Each source is assigned to a case table starting at the configured `page`, proceeding through the following cases in document order. The app uses Microsoft Word to repaginate a read-only copy of the template and resolve Word's automatic page number, including pages added by long screenshots; manually typed footer text is not used. If a case starts on that page, it is selected before a case continuing from an earlier page; otherwise, the continuing case is selected. If multiple cases match or a page number is repeated in different sections, the app stops instead of guessing. The run log records the selected case; verify it before relying on the output. Page layout can differ between computers, so check the page number in Word on the computer running the app. Existing configurations that relied on the old manual-page-break count may need a different page number.
+
+The app copies additional case tables when needed.
 
 ### Configure `cases.txt`
 
@@ -100,7 +102,7 @@ Each screenshot is inserted at Width Image with its aspect ratio preserved. Tall
 
 The absence of a separately installed Python interpreter does not itself reduce image quality. Differences between PCs can still result from browser versions, installed fonts, CSS settings, image dimensions, Word zoom and Word's image-compression settings. Use the same stylesheet and dimensions on both PCs; in Word, **File > Options > Advanced > Image Size and Quality > Do not compress images in file** can prevent recompression when editing and saving.
 
-**Stop** is enabled during capture and injection. After confirmation, the app stops at the next safe point, closes its browser, and leaves the previous output document unchanged. A browser navigation or Word TOC update already in progress must finish before the stop completes. Screenshots and logs from the interrupted run may be incomplete.
+**Stop** is enabled during capture and injection. After confirmation, the app stops at the next safe point, closes its browser, and leaves the previous output document unchanged. A browser navigation, Word pagination, or Word TOC update already in progress must finish before the stop completes. Screenshots and logs from the interrupted run may be incomplete.
 
 **Clear cache** resets the configuration to defaults and empties the endpoint, case and remark lists after confirmation. It does not remove the extracted application payload, generated documents, screenshots, or run logs. When running from source, this resets the input files in the project directory.
 

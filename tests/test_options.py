@@ -156,6 +156,7 @@ class TocTests(unittest.TestCase):
                      patch.object(main, "ENDPOINTS_FILE", root / "endpoints.txt"), \
                      patch.object(main, "CASES_FILE", root / "cases.txt"), \
                      patch.object(main, "REMARKS_FILE", root / "remarks.txt"), \
+                     patch.object(main, "select_case_tables", side_effect=lambda doc, *args: doc.tables), \
                      patch.object(main, "take_screenshots", return_value=([], {})), \
                      patch.object(main, "update_toc_page_numbers") as update:
                     output, _ = main._run_pipeline(cfg, ["one"], lambda _: None, None, {})
@@ -197,6 +198,7 @@ class StopTests(unittest.TestCase):
                      patch.object(main, "ENDPOINTS_FILE", root / "endpoints.txt"), \
                      patch.object(main, "CASES_FILE", root / "cases.txt"), \
                      patch.object(main, "REMARKS_FILE", root / "remarks.txt"), \
+                     patch.object(main, "select_case_tables", side_effect=lambda doc, *args: doc.tables), \
                      patch.object(main, "take_screenshots", side_effect=capture), \
                      patch.object(main, "inject_images", side_effect=inject), \
                      patch.object(main, "update_toc_page_numbers", side_effect=update), \

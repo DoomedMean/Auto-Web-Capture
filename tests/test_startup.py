@@ -1,3 +1,4 @@
+import builtins
 import runpy
 import shutil
 import subprocess
@@ -11,6 +12,44 @@ from unittest.mock import Mock, patch
 
 import main
 from playwright.sync_api import Error as PlaywrightError
+
+
+class StartupLogTests(unittest.TestCase):
+    def test_unhandled_gui_startup_error_is_logged_and_shown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "main.py"
+            shutil.copy2(main.__file__, script)
+            with patch.object(sys, "argv", [str(script)]), \
+                 patch("tkinter.Tk", side_effect=RuntimeError("GUI failed")), \
+                 patch("ctypes.windll.user32.MessageBoxW") as message_box, \
+                 self.assertRaisesRegex(RuntimeError, "GUI failed"):
+                runpy.run_path(str(script), run_name="__main__")
+            output = (script.parent / "startup.log").read_text(encoding="utf-8")
+            self.assertIn("START Auto Web Capture", output)
+            self.assertIn("FAILED: GUI failed", output)
+            self.assertIn("Traceback", output)
+            self.assertIn("GUI failed", message_box.call_args.args[1])
+
+    def test_import_failure_is_logged(self):
+        original_import = builtins.__import__
+
+        def import_with_failure(name, *args, **kwargs):
+            if name == "docx":
+                raise ImportError("docx unavailable")
+            return original_import(name, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "main.py"
+            shutil.copy2(main.__file__, script)
+            with patch.object(sys, "argv", [str(script)]), \
+                 patch("builtins.__import__", side_effect=import_with_failure), \
+                 patch("ctypes.windll.user32.MessageBoxW"), \
+                 self.assertRaisesRegex(ImportError, "docx unavailable"):
+                runpy.run_path(str(script), run_name="__main__")
+            output = (script.parent / "startup.log").read_text(encoding="utf-8")
+            self.assertIn("START Auto Web Capture", output)
+            self.assertIn("FAILED: docx unavailable", output)
+            self.assertIn("Traceback", output)
 
 
 class WordStartupTests(unittest.TestCase):
@@ -182,6 +221,7 @@ class GuiStartupTests(unittest.TestCase):
         self.error = stack.enter_context(patch("tkinter.messagebox.showerror"))
         self.thread = stack.enter_context(patch("main.threading.Thread"))
         self.logger = stack.enter_context(patch("main.make_tee")).return_value
+        self.startup_log = stack.enter_context(patch("main.log_startup"))
         stack.enter_context(patch("main.load_config", side_effect=lambda: deepcopy(main.DEFAULT_CONFIG)))
         stack.enter_context(patch("main.load_endpoints", return_value=[]))
         stack.enter_context(patch("main.load_case_titles", return_value=[]))
@@ -207,6 +247,7 @@ class GuiStartupTests(unittest.TestCase):
         self.buttons.return_value.config.assert_called_once_with(state="normal")
         self.word.assert_called_once()
         self.browser.assert_called_once()
+        self.startup_log.assert_called_once_with("READY: Microsoft Word and browser checks passed")
 
     def test_gui_is_centered_before_being_shown(self):
         main.run_gui()
@@ -232,9 +273,18 @@ class GuiStartupTests(unittest.TestCase):
                 self.thread.call_args.kwargs["target"]()
                 self.root.after.call_args.args[1]()
                 self.assertIn(f"FAILED: {failure}", self.logger.call_args.args[0])
+                self.assertIn(f"FAILED: {failure}", self.startup_log.call_args.args[0])
                 self.error.assert_called_with(title, failure, parent=self.root)
                 self.root.destroy.assert_called()
                 check.side_effect = None
+
+    def test_startup_log_write_failure_is_shown(self):
+        self.startup_log.side_effect = OSError("permission denied")
+        main.run_gui()
+        self.thread.call_args.kwargs["target"]()
+        self.root.after.call_args.args[1]()
+        self.error.assert_called_with("Error", "Could not write startup.log: permission denied", parent=self.root)
+        self.root.destroy.assert_called_once()
 
     def test_browse_filters_docx_and_preserves_selection_on_cancel(self):
         main.run_gui()

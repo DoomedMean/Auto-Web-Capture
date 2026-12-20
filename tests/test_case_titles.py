@@ -1,5 +1,6 @@
 import base64
 import io
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,14 @@ def add_case(doc, number, title, header=False):
 
 
 class CaseTitleTests(unittest.TestCase):
+    def setUp(self):
+        selector = patch.object(
+            main, "select_case_tables",
+            side_effect=lambda doc, path, page, log: [table for table in doc.tables if main.case_row(table) is not None],
+        )
+        selector.start()
+        self.addCleanup(selector.stop)
+
     def test_pipeline_uses_configured_dimensions_and_allows_result_row_to_split(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -61,7 +70,7 @@ class CaseTitleTests(unittest.TestCase):
                     self.assertAlmostEqual(shape.width.cm, requested, places=2)
                     ratio = capture.call_args.args[0]["_max_image_aspect_ratio"]
                     self.assertAlmostEqual(ratio, (12 - 0.2 - 0.03) / requested)
-                    row = main.get_case_table(saved, 1).rows[1]
+                    row = saved.tables[0].rows[1]
                     self.assertEqual(row._tr.trPr.find(qn("w:cantSplit")).get(qn("w:val")), "0")
                     self.assertEqual(row.height_rule, WD_ROW_HEIGHT_RULE.AT_LEAST)
                     self.assertFalse(row.cells[1].paragraphs[0].paragraph_format.keep_with_next)
@@ -87,8 +96,8 @@ class CaseTitleTests(unittest.TestCase):
                     doc = Document()
                     table = add_case(doc, number, "Normal Inquiry", header)
                     self.assertEqual(main.case_row(table), 1 if header else 0)
-                    main.ensure_case_tables(doc, 1, 2, lambda _: None)
-                    new_table = main.get_case_table(doc, 1, 1)
+                    tables = main.ensure_case_tables(doc, [table], 2, lambda _: None)
+                    new_table = tables[1]
                     self.assertEqual(new_table.cell(main.case_row(new_table), 0).text, next_number)
                     self.assertEqual(new_table.cell(main.case_row(new_table), 1).text, "Normal Inquiry")
 
@@ -101,11 +110,10 @@ class CaseTitleTests(unittest.TestCase):
         add_case(doc, "1.1", "Second", header=True)
         doc.add_page_break()
         add_case(doc, "9.9", "Unselected")
-        main.ensure_case_tables(doc, 4, 2, lambda _: None)
-        self.assertEqual(main.get_case_table(doc, 4, 2).cell(0, 0).text, "9.9")
-        doc._element.body.remove(main.get_case_table(doc, 4, 2)._tbl)
-        main.ensure_case_tables(doc, 4, 3, lambda _: None)
-        tables = [main.get_case_table(doc, 4, i) for i in range(3)]
+        tables = main.ensure_case_tables(doc, doc.tables, 2, lambda _: None)
+        self.assertEqual(tables[2].cell(0, 0).text, "9.9")
+        doc._element.body.remove(tables[2]._tbl)
+        tables = main.ensure_case_tables(doc, doc.tables, 3, lambda _: None)
         numbers = [table.cell(main.case_row(table), 0).text for table in tables]
         self.assertEqual(numbers, ["3.1", "3.2", "3.3"])
 
@@ -136,7 +144,7 @@ class CaseTitleTests(unittest.TestCase):
                  patch.object(main, "update_toc_page_numbers"):
                 output, _ = main._run_pipeline(cfg, sources, lambda _: None, None, {})
             result = Document(str(output))
-            tables = [main.get_case_table(result, 4, i) for i in range(4)]
+            tables = result.tables
             self.assertEqual(
                 [(table.cell(main.case_row(table), 0).text, table.cell(main.case_row(table), 1).text)
                  for table in tables],
@@ -174,7 +182,7 @@ class CaseTitleTests(unittest.TestCase):
                  patch.object(main, "take_screenshots", side_effect=values):
                 output, _ = main._run_pipeline(cfg, ["one", "two", "three", "four"], lambda _: None, None, {})
             saved = Document(str(output))
-            actual = [[p.text for p in main.get_case_table(saved, 1, i).cell(2, 1).paragraphs]
+            actual = [[p.text for p in saved.tables[i].cell(2, 1).paragraphs]
                       for i in range(4)]
             self.assertEqual(actual, [
                 ["Other expected result", "  Transaksi berhasil dengan reff: 111 TEST saja  ", "Keep this paragraph"],
@@ -216,6 +224,82 @@ class CaseTitleTests(unittest.TestCase):
              patch.object(main, "REMARKS_FILE", Path(directory) / "remarks.txt"):
             main.save_remarks([" first  ", "", "reff: (#RRN) ", ""])
             self.assertEqual(main.load_remarks(), [" first  ", "", "reff: (#RRN) ", ""])
+
+
+class WordPageSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.doc = Document()
+        self.doc.add_table(rows=1, cols=1)
+        add_case(self.doc, "1.1", "First")
+        add_case(self.doc, "2.5", "Second")
+        add_case(self.doc, "2.6", "Third")
+        self.layout = {
+            "pages": [1, 2, 3, 4, 5, 6],
+            "tables": [
+                {"start": 1, "end": 1},
+                {"start": 2, "end": 4},
+                {"start": 4, "end": 5},
+                {"start": 6, "end": 6},
+            ],
+        }
+
+    def select(self, page):
+        with patch.object(main, "word_page_layout", return_value=self.layout):
+            return main.select_case_tables(self.doc, Path("template.docx"), page, lambda _: None)
+
+    def test_selects_case_starting_on_page_before_continuation_and_keeps_order(self):
+        self.layout["pages"] = [0, 48, 49, 53, 54, 55]
+        tables = self.select(53)
+        self.assertEqual([table.cell(0, 0).text for table in tables], ["2.5", "2.6"])
+
+    def test_selects_case_spanning_page(self):
+        tables = self.select(3)
+        self.assertEqual(tables[0].cell(0, 0).text, "1.1")
+
+    def test_rejects_missing_ambiguous_and_invalid_positions(self):
+        with self.assertRaisesRegex(RuntimeError, "was not found"):
+            self.select(53)
+        with self.assertRaisesRegex(RuntimeError, "No case table"):
+            self.select(1)
+        self.layout["pages"][4] = 4
+        with self.assertRaisesRegex(RuntimeError, "occurs more than once"):
+            self.select(4)
+        self.layout["pages"][4] = 5
+        self.layout["tables"][3] = {"start": 4, "end": 6}
+        with self.assertRaisesRegex(RuntimeError, "More than one case"):
+            self.select(4)
+        self.layout["tables"].pop()
+        with self.assertRaisesRegex(RuntimeError, "Could not verify"):
+            self.select(4)
+
+    def test_pipeline_injects_into_selected_case_without_changing_original(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = root / "template.docx"
+            self.doc.save(str(template))
+            original = template.read_bytes()
+            self.layout["pages"] = [0, 48, 49, 53, 54, 55]
+            cfg = {**main.DEFAULT_CONFIG, "template": str(template), "title": "Test", "page": 53}
+            messages = []
+            with patch.object(main, "APP_DIR", root), \
+                 patch.object(main, "ENDPOINTS_FILE", root / "endpoints.txt"), \
+                 patch.object(main, "CASES_FILE", root / "cases.txt"), \
+                 patch.object(main, "REMARKS_FILE", root / "remarks.txt"), \
+                 patch.object(main, "word_page_layout", return_value=self.layout), \
+                 patch.object(main, "take_screenshots", return_value=([], {})):
+                output, _ = main._run_pipeline(cfg, ["one", "two"], messages.append, None, {})
+            saved = Document(str(output))
+            self.assertEqual(template.read_bytes(), original)
+            self.assertEqual(saved.tables[1].cell(0, 1).text, "First")
+            self.assertEqual(saved.tables[2].cell(0, 1).text, "")
+            self.assertEqual(saved.tables[3].cell(0, 1).text, "")
+            self.assertTrue(any("starting case 2.5" in message for message in messages))
+
+    def test_word_pagination_errors_are_reported(self):
+        failure = subprocess.CompletedProcess([], 1, stdout="", stderr="Word failed")
+        with patch.object(main.subprocess, "run", return_value=failure), \
+             self.assertRaisesRegex(RuntimeError, "Word failed"):
+            main.word_page_layout(Path("template.docx"), lambda _: None)
 
 
 if __name__ == "__main__":
