@@ -22,6 +22,7 @@ class SettingsTests(unittest.TestCase):
             self.assertFalse(settings["update_toc"])
             self.assertFalse(settings["use_custom_css"])
             self.assertFalse(settings["disable_website_css"])
+            self.assertFalse(settings["disable_magic_css_on_html"])
             self.assertNotIn("split_oversize_image", settings)
             self.assertEqual(settings["image_width_cm"], 15.0)
             self.assertEqual(settings["image_height_cm"], 18.0)
@@ -103,7 +104,7 @@ class CssTests(unittest.TestCase):
 
     def test_styles_after_login_before_reading_entries(self):
         page = Mock()
-        page.evaluate.side_effect = [None, None, [{"id": "1", "source": "", "type": "x"}]]
+        page.evaluate.side_effect = [None, None, None, [{"id": "1", "source": "", "type": "x"}]]
         browser = Mock()
         browser.new_context.return_value.new_page.return_value = page
         handler = Mock(spec=["NAME", "build_regions"])
@@ -116,14 +117,14 @@ class CssTests(unittest.TestCase):
             main.take_screenshots({"manual_login": True, "_custom_css_content": "body { color: red; }"},
                                   "https://example.test", Path(directory), lambda _: None, lambda: None)
         calls = page.method_calls
-        style = unittest.mock.call.add_style_tag(content="body { color: red; }")
+        style = unittest.mock.call.evaluate(main.JS_APPLY_CUSTOM_CSS, "body { color: red; }")
         self.assertIn(style, calls)
         self.assertLess(calls.index(style), calls.index(unittest.mock.call.evaluate(main.JS_LIST_ENTRIES)))
         self.assertGreater(calls.index(style), 2)
 
     def test_website_css_removed_before_custom_css_when_enabled(self):
         page = Mock()
-        page.evaluate.side_effect = [None, None, [{"id": "1", "source": "", "type": "x"}]]
+        page.evaluate.side_effect = [None, None, None, [{"id": "1", "source": "", "type": "x"}]]
         browser = Mock()
         browser.new_context.return_value.new_page.return_value = page
         handler = Mock(spec=["NAME", "build_regions"])
@@ -138,7 +139,50 @@ class CssTests(unittest.TestCase):
                                   "https://example.test", Path(directory), lambda _: None)
         calls = page.method_calls
         self.assertLess(calls.index(unittest.mock.call.evaluate(main.JS_DISABLE_WEBSITE_CSS)),
-                        calls.index(unittest.mock.call.add_style_tag(content="body { color: red; }")))
+                        calls.index(unittest.mock.call.evaluate(
+                            main.JS_APPLY_CUSTOM_CSS, "body { color: red; }")))
+
+    def test_magic_css_removal_targets_only_magic_css_markers_in_html(self):
+        self.assertTrue(main.is_html_source("CSS Fadli.html"))
+        self.assertTrue(main.is_html_source("file:///D:/captures/CSS%20Mine.html"))
+        self.assertTrue(main.is_html_source("https://example.test/capture.htm?download=1"))
+        self.assertFalse(main.is_html_source("https://example.test/capture"))
+        self.assertNotIn("link[rel~=\"stylesheet\"]", main.JS_DISABLE_MAGIC_CSS)
+        self.assertIn('[data-style-created-by="magicss"]', main.JS_DISABLE_MAGIC_CSS)
+        self.assertIn("#MagiCSS-bookmarklet", main.JS_DISABLE_MAGIC_CSS)
+
+    def test_magic_css_option_does_not_run_on_non_html_sources(self):
+        page = Mock()
+        page.evaluate.side_effect = [None, [{"id": "1", "source": "", "type": "x"}]]
+        browser = Mock()
+        browser.new_context.return_value.new_page.return_value = page
+        handler = Mock(spec=["NAME", "build_regions"])
+        handler.NAME = "example"
+        handler.build_regions.return_value = []
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("main.launch_installed_browser", return_value=browser), \
+             patch("main.handlers.pick_handler", return_value=handler), \
+             patch("playwright.sync_api.sync_playwright"):
+            main.take_screenshots({"manual_login": False, "disable_magic_css_on_html": True},
+                                  "https://example.test/capture", Path(directory), lambda _: None)
+        self.assertNotIn(unittest.mock.call.evaluate(main.JS_DISABLE_MAGIC_CSS), page.method_calls)
+
+    def test_magic_css_option_runs_on_html_without_removing_server_css(self):
+        page = Mock()
+        page.evaluate.side_effect = [None, None, [{"id": "1", "source": "", "type": "x"}]]
+        browser = Mock()
+        browser.new_context.return_value.new_page.return_value = page
+        handler = Mock(spec=["NAME", "build_regions"])
+        handler.NAME = "example"
+        handler.build_regions.return_value = []
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("main.launch_installed_browser", return_value=browser), \
+             patch("main.handlers.pick_handler", return_value=handler), \
+             patch("playwright.sync_api.sync_playwright"):
+            main.take_screenshots({"manual_login": False, "disable_magic_css_on_html": True},
+                                  "CSS Mine.html", Path(directory), lambda _: None)
+        self.assertIn(unittest.mock.call.evaluate(main.JS_DISABLE_MAGIC_CSS), page.method_calls)
+        self.assertNotIn(unittest.mock.call.evaluate(main.JS_DISABLE_WEBSITE_CSS), page.method_calls)
 
 
 class TocTests(unittest.TestCase):

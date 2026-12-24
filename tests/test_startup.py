@@ -378,8 +378,24 @@ class GuiStartupTests(unittest.TestCase):
             self.checkbuttons.call_args_list[2].kwargs["command"]()
         self.assertTrue(save.call_args.args[0]["disable_website_css"])
         labels = [call.kwargs["text"] for call in self.checkbuttons.call_args_list]
-        self.assertIn("Do not use website CSS", labels)
+        self.assertIn("Disable website CSS", labels)
         self.assertFalse(any("Visible browser" in label for label in labels))
+
+    def test_checkboxes_use_two_columns_and_two_rows(self):
+        main.run_gui()
+        positions = [(call.kwargs["row"], call.kwargs["column"])
+                     for call in self.checkbuttons.return_value.grid.call_args_list]
+        self.assertEqual(positions, [(0, 0), (0, 1), (1, 0), (1, 1)])
+
+    def test_magic_css_checkbox_is_persisted_separately(self):
+        booleans = [Mock() for _ in range(6)]
+        booleans[5].get.return_value = True
+        with patch("tkinter.BooleanVar", side_effect=booleans), patch("main.save_config") as save:
+            main.run_gui()
+            self.checkbuttons.call_args_list[3].kwargs["command"]()
+        self.assertTrue(save.call_args.args[0]["disable_magic_css_on_html"])
+        labels = [call.kwargs["text"] for call in self.checkbuttons.call_args_list]
+        self.assertIn("Disable Magic CSS from HTML", labels)
 
     def test_image_dimensions_are_saved_and_split_checkbox_is_removed(self):
         with patch("main.save_config") as save:

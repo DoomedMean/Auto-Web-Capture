@@ -1,0 +1,3 @@
+file:///D:/Tools/Auto-Web-Capture---Example-Case/No%20CSS%20text.html
+file:///D:/Tools/Auto-Web-Capture---Example-Case/CSS%20Fadli.html
+file:///D:/Tools/Auto-Web-Capture---Example-Case/CSS%20Mine.html

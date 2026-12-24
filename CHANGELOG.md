@@ -17,6 +17,9 @@
 - Stop SOAP screenshots before the `LOG` line when present.
 - Number selected Word cases consecutively from the first case, including existing tables.
 - Provide a scrollable window for accessing controls when details are shown.
+- Add **Disable Magic CSS from HTML** to remove Magic CSS editor elements and marked styles before capture without changing the source HTML or removing other website styles.
+- Arrange the capture options in two columns and label the website CSS option **Disable website CSS**.
+- Append custom CSS after the loaded page's styles so it can override rules of equal priority and specificity.
 - Add an option to disable website CSS before applying optional custom CSS.
 - Show an animated loading indicator while capture and Word injection run.
 - Hide the manual-login control while keeping its configuration available.

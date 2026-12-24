@@ -62,8 +62,9 @@ Keep the Word template in the project directory. Set the template name in `confi
 - `skip_sources`: list of source-name fragments to skip, such as `FDS`.
 - `show_details`: show the log textbox in the GUI; defaults to `false`.
 - `custom_css_path`: path to a UTF-8 `.css` file; defaults to `default.css` beside the application. Relative paths resolve from the application directory.
-- `use_custom_css`: apply that CSS to each loaded page before capturing; defaults to `false`.
+- `use_custom_css`: append that CSS as a `<style>` at the end of the page's `<body>` before capturing; defaults to `false`. Normal CSS priority and specificity still apply.
 - `disable_website_css`: remove the loaded page's stylesheets and inline styles before capture; defaults to `false`. If custom CSS is enabled, it is applied afterward.
+- `disable_magic_css_on_html`: remove the Magic CSS editor UI and styles marked as injected by Magic CSS from `.html`/`.htm` sources before capture; defaults to `false`. This changes the browser page only, not the original HTML file. Other website styles remain unless **Disable website CSS** is enabled. Custom CSS is applied afterward.
 - `update_toc`: update Word's table of contents after capture; defaults to `false`.
 
 When running from source, the GUI saves changes back to `config.json`.
@@ -92,11 +93,11 @@ From the project directory, start the graphical interface:
 python main.py
 ```
 
-The GUI displays the application version and lets you edit the template, title, page, Width Image, Height Image, endpoints, case titles and remarks before clicking **Capture & Inject into Word**. Image dimensions are saved when their fields lose focus; the lists are saved when capture starts. Use **Show details** to reveal the log. Optionally select a `.css` file and enable **Use custom CSS**, enable **Do not use website CSS**, or enable **Update table of contents**. These options are off by default. A loading indicator is shown while capture and Word injection are running.
+The GUI displays the application version and lets you edit the template, title, page, Width Image, Height Image, endpoints, case titles and remarks before clicking **Capture & Inject into Word**. Image dimensions are saved when their fields lose focus; the lists are saved when capture starts. Use **Show details** to reveal the log. Optionally select a `.css` file and enable **Use custom CSS**, enable **Disable website CSS**, enable **Disable Magic CSS from HTML**, or enable **Update table of contents**. These options are off by default. A loading indicator is shown while capture and Word injection are running.
 
 Use **Open project folder** to open the existing output folder for the current Word title. If the title is empty or the folder does not exist yet, the app displays a message.
 
-For readable MWUI screenshots, enable **Use custom CSS** with the default `default.css` beside the application, and enable **Do not use website CSS**. You can also browse to a different stylesheet. The CSS path and Browse button are disabled when custom CSS is off. The GUI has a vertical scrollbar for reaching controls when the window is small or the log is visible. SOAP captures stop before the `LOG` line when present; otherwise they continue to the end of `Raw`.
+For readable MWUI screenshots, enable **Use custom CSS** with the default `default.css` beside the application, and enable **Disable website CSS**. You can also browse to a different stylesheet. The CSS path and Browse button are disabled when custom CSS is off. The GUI has a vertical scrollbar for reaching controls when the window is small or the log is visible. SOAP captures stop before the `LOG` line when present; otherwise they continue to the end of `Raw`.
 
 Each screenshot is inserted at Width Image with its aspect ratio preserved. Tall captures are automatically split into ordered images at Height Image, preferably between rows. Images in Word include a small transparent top gap, including on continuation pages. The app does not measure the Word table or page: choose dimensions that fit the template, including any repeated headers and spacing. Images may overflow the page or table if the configured dimensions are too large. SOAP screenshots use the full content width rather than including an empty label column.
 

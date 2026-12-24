@@ -12,5 +12,6 @@
   "custom_css_path": "default.css",
   "update_toc": false,
   "use_custom_css": false,
-  "disable_website_css": false
+  "disable_website_css": false,
+  "disable_magic_css_on_html": false
 }

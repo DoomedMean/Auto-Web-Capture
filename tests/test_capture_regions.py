@@ -24,6 +24,43 @@ class SoapRegionTests(unittest.TestCase):
         cls.browser.close()
         cls.playwright.stop()
 
+    def test_magic_css_removal_keeps_regular_stylesheets(self):
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        page.set_content("""
+        <link id="server-stylesheet" rel="stylesheet" href="https://example.test/site.css">
+        <style id="server-inline-css">.server-content { color: red; }</style>
+        <div id="MagiCSS-bookmarklet"><button>Magic CSS</button></div>
+        <style data-style-created-by="magicss">#MagiCSS-bookmarklet { display: block; }</style>
+        <style id="magicss-highlight-by-selector" data-style-created-by="magicss"></style>
+        <p class="server-content">Content</p>
+        """)
+
+        page.evaluate(main.JS_DISABLE_MAGIC_CSS)
+
+        self.assertEqual(page.locator("#MagiCSS-bookmarklet").count(), 0)
+        self.assertEqual(page.locator('[data-style-created-by="magicss"]').count(), 0)
+        self.assertEqual(page.locator("#server-stylesheet").count(), 1)
+        self.assertEqual(page.locator("#server-inline-css").count(), 1)
+        self.assertEqual(page.locator(".server-content").count(), 1)
+
+    def test_custom_css_overrides_styles_after_the_head(self):
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        page.set_content("""
+        <head><style>.sample { color: red; }</style></head>
+        <body>
+          <style>.sample { color: blue; }</style>
+          <p class="sample">Content</p>
+        </body>
+        """)
+
+        page.evaluate(main.JS_APPLY_CUSTOM_CSS, ".sample { color: green; }")
+
+        self.assertEqual(page.locator(".sample").evaluate(
+            "(element) => getComputedStyle(element).color"), "rgb(0, 128, 0)")
+        self.assertEqual(page.locator("body > style").count(), 2)
+
     def test_soap_ends_before_log_and_missing_log_keeps_remaining_raw(self):
         page = self.browser.new_page()
         self.addCleanup(page.close)

@@ -44,6 +44,7 @@ from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from queue import Empty, Queue
+from urllib.parse import unquote, urlsplit
 
 APP_VERSION = "1.1"
 COMPILED = "__compiled__" in globals()
@@ -99,6 +100,7 @@ DEFAULT_CONFIG = {
     "manual_login": False, "skip_sources": ["FDS"],
     "show_details": False, "custom_css_path": "default.css", "update_toc": False,
     "use_custom_css": False, "disable_website_css": False,
+    "disable_magic_css_on_html": False,
 }
 
 
@@ -425,6 +427,31 @@ JS_DISABLE_WEBSITE_CSS = """
 }
 """
 
+JS_DISABLE_MAGIC_CSS = """
+() => {
+    document.querySelectorAll(
+        '#MagiCSS-bookmarklet, #magicss-highlight-by-selector, [data-style-created-by="magicss"]'
+    ).forEach(el => el.remove());
+}
+"""
+
+JS_APPLY_CUSTOM_CSS = """
+css => {
+    const style = document.createElement('style');
+    style.textContent = css;
+    (document.body || document.head).appendChild(style);
+}
+"""
+
+
+def is_html_source(source):
+    """Return whether a local path or URL points to an HTML file."""
+    if re.match(r"^\w+://", source):
+        path = unquote(urlsplit(source).path)
+    else:
+        path = source
+    return Path(path).suffix.lower() in (".html", ".htm")
+
 
 def split_capture_clip(clip, max_aspect_ratio, breakpoints):
     """Split a tall capture at available row boundaries without dropping pixels."""
@@ -493,8 +520,12 @@ def take_screenshots(cfg, source, out_dir, log, ask_login=None):
             page.evaluate(JS_DISABLE_WEBSITE_CSS)
             log("Disabled website CSS.")
 
+        if cfg.get("disable_magic_css_on_html", False) and is_html_source(source):
+            page.evaluate(JS_DISABLE_MAGIC_CSS)
+            log("Removed Magic CSS UI and styles from HTML.")
+
         if cfg.get("_custom_css_content") is not None:
-            page.add_style_tag(content=cfg["_custom_css_content"])
+            page.evaluate(JS_APPLY_CUSTOM_CSS, cfg["_custom_css_content"])
             log("Applied custom CSS.")
 
         # list every log entry on the page (in page order) with its Type and labels
@@ -1146,6 +1177,7 @@ def run_gui():
         "use_custom_css": tk.BooleanVar(value=cfg["use_custom_css"]),
         "show_details": tk.BooleanVar(value=cfg["show_details"]),
         "disable_website_css": tk.BooleanVar(value=cfg["disable_website_css"]),
+        "disable_magic_css_on_html": tk.BooleanVar(value=cfg["disable_magic_css_on_html"]),
     }
     rows = [("Word template / Source", "template", True),
             ("Word title", "title", False), ("Word page number (1st endpoint)", "page", False),
@@ -1164,7 +1196,7 @@ def run_gui():
     def persist_preferences():
         cfg.update({key: vars_[key].get() for key in
                     ("custom_css_path", "update_toc", "use_custom_css", "show_details",
-                     "disable_website_css")})
+                     "disable_website_css", "disable_magic_css_on_html")})
         try:
             save_config(cfg)
         except OSError as exc:
@@ -1242,14 +1274,17 @@ def run_gui():
     ttk.Label(form, text="Note: use (RRN) or (#RRN) to extract retrievalReferenceNumber from image",
               font=note_font, foreground="#666666").grid(
         row=css_row + 4, column=1, sticky="w", padx=4, pady=(0, 8))
-    # ttk.Checkbutton(form, text="Visible browser: let me log in first (internal website)",
-    #                 variable=vars_["manual_login"]).grid(row=css_row + 8, column=1, sticky="w")
-    ttk.Checkbutton(form, text="Update table of contents",
-                    variable=vars_["update_toc"], command=persist_preferences).grid(row=css_row + 5, column=1, sticky="w")
-    ttk.Checkbutton(form, text="Use custom CSS",
-                    variable=vars_["use_custom_css"], command=on_css_toggle).grid(row=css_row + 6, column=1, sticky="w")
-    ttk.Checkbutton(form, text="Do not use website CSS",
-                    variable=vars_["disable_website_css"], command=persist_preferences).grid(row=css_row + 7, column=1, sticky="w")
+    options = ttk.Frame(form)
+    options.grid(row=css_row + 5, column=1, sticky="w", padx=4)
+    ttk.Checkbutton(options, text="Update table of contents",
+                    variable=vars_["update_toc"], command=persist_preferences).grid(row=0, column=0, sticky="w")
+    ttk.Checkbutton(options, text="Use custom CSS",
+                    variable=vars_["use_custom_css"], command=on_css_toggle).grid(row=0, column=1, sticky="w", padx=(16, 0))
+    ttk.Checkbutton(options, text="Disable website CSS",
+                    variable=vars_["disable_website_css"], command=persist_preferences).grid(row=1, column=0, sticky="w")
+    ttk.Checkbutton(options, text="Disable Magic CSS from HTML",
+                    variable=vars_["disable_magic_css_on_html"], command=persist_preferences).grid(
+        row=1, column=1, sticky="w", padx=(16, 0))
     form.columnconfigure(1, weight=1)
 
     # ---- log + run -------------------------------------------------------
