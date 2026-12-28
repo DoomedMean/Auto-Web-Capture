@@ -11,15 +11,32 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import main
+from app import gui, pipeline, startup
+from app import settings as app_settings
 from playwright.sync_api import Error as PlaywrightError
 
 
 class StartupLogTests(unittest.TestCase):
+    def test_application_directory_remains_next_to_entry_point(self):
+        root = Path(main.__file__).resolve().parent
+        self.assertEqual(startup.APP_DIR, root)
+        self.assertEqual(app_settings.CONFIG_FILE.parent, root)
+
+    def test_compiled_application_directory_uses_executable_location(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "AutoWebCapture.exe"
+            module = {"__file__": startup.__file__, "__compiled__": True}
+            with patch.object(sys, "argv", [str(executable)]):
+                code = compile(Path(startup.__file__).read_bytes(), startup.__file__, "exec")
+                exec(code, module)
+            self.assertEqual(module["APP_DIR"], executable.parent)
+
     def test_unhandled_gui_startup_error_is_logged_and_shown(self):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / "main.py"
             shutil.copy2(main.__file__, script)
             with patch.object(sys, "argv", [str(script)]), \
+                 patch.object(startup, "APP_DIR", script.parent), \
                  patch("tkinter.Tk", side_effect=RuntimeError("GUI failed")), \
                  patch("ctypes.windll.user32.MessageBoxW") as message_box, \
                  self.assertRaisesRegex(RuntimeError, "GUI failed"):
@@ -41,10 +58,13 @@ class StartupLogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / "main.py"
             shutil.copy2(main.__file__, script)
-            with patch.object(sys, "argv", [str(script)]), \
+            with patch.dict(sys.modules), \
+                 patch.object(sys, "argv", [str(script)]), \
+                 patch.object(startup, "APP_DIR", script.parent), \
                  patch("builtins.__import__", side_effect=import_with_failure), \
                  patch("ctypes.windll.user32.MessageBoxW"), \
                  self.assertRaisesRegex(ImportError, "docx unavailable"):
+                sys.modules.pop("app.pipeline", None)
                 runpy.run_path(str(script), run_name="__main__")
             output = (script.parent / "startup.log").read_text(encoding="utf-8")
             self.assertIn("START Auto Web Capture", output)
@@ -53,23 +73,23 @@ class StartupLogTests(unittest.TestCase):
 
 
 class WordStartupTests(unittest.TestCase):
-    @patch("main.subprocess.run")
+    @patch("app.startup.subprocess.run")
     def test_word_available(self, run):
         run.return_value = subprocess.CompletedProcess([], 0, "", "")
-        main.check_word_available()
+        startup.check_word_available()
         self.assertIn("Word.Application", run.call_args.args[0][-1])
         self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
 
-    @patch("main.subprocess.run")
+    @patch("app.startup.subprocess.run")
     def test_word_unavailable_reports_details(self, run):
         run.return_value = subprocess.CompletedProcess([], 1, "", "Class not registered")
         with self.assertRaisesRegex(RuntimeError, "Class not registered"):
-            main.check_word_available()
+            startup.check_word_available()
 
-    @patch("main.subprocess.run", side_effect=subprocess.TimeoutExpired("powershell", 60))
+    @patch("app.startup.subprocess.run", side_effect=subprocess.TimeoutExpired("powershell", 60))
     def test_word_check_timeout_is_reported(self, run):
         with self.assertRaisesRegex(RuntimeError, "Microsoft Word"):
-            main.check_word_available()
+            startup.check_word_available()
 
     def test_invalid_standard_handles_are_repaired(self):
         code = """
@@ -97,21 +117,21 @@ class CompiledSettingsTests(unittest.TestCase):
             endpoints = config.with_name("endpoints.txt")
             cases = config.with_name("cases.txt")
             remarks = config.with_name("remarks.txt")
-            with patch.object(main, "COMPILED", True), \
-                 patch.object(main, "CONFIG_FILE", config), \
-                 patch.object(main, "ENDPOINTS_FILE", endpoints), \
-                 patch.object(main, "CASES_FILE", cases), \
-                 patch.object(main, "REMARKS_FILE", remarks):
-                settings = main.load_config()
+            with patch.object(app_settings, "COMPILED", True), \
+                 patch.object(app_settings, "CONFIG_FILE", config), \
+                 patch.object(app_settings, "ENDPOINTS_FILE", endpoints), \
+                 patch.object(app_settings, "CASES_FILE", cases), \
+                 patch.object(app_settings, "REMARKS_FILE", remarks):
+                settings = app_settings.load_config()
                 settings["title"] = "Example"
-                main.save_config(settings)
-                main.save_endpoints(["one.html"])
-                main.save_case_titles(["Normal Payment"])
-                main.save_remarks(["Remark"])
-                self.assertEqual(main.load_config()["title"], "Example")
-                self.assertEqual(main.load_endpoints(), ["one.html"])
-                self.assertEqual(main.load_case_titles(), ["Normal Payment"])
-                self.assertEqual(main.load_remarks(), ["Remark"])
+                app_settings.save_config(settings)
+                app_settings.save_endpoints(["one.html"])
+                app_settings.save_case_titles(["Normal Payment"])
+                app_settings.save_remarks(["Remark"])
+                self.assertEqual(app_settings.load_config()["title"], "Example")
+                self.assertEqual(app_settings.load_endpoints(), ["one.html"])
+                self.assertEqual(app_settings.load_case_titles(), ["Normal Payment"])
+                self.assertEqual(app_settings.load_remarks(), ["Remark"])
 
 
 class CliInputTests(unittest.TestCase):
@@ -121,16 +141,16 @@ class CliInputTests(unittest.TestCase):
             endpoints = data / "endpoints.txt"
             cases = data / "cases.txt"
             remarks = data / "remarks.txt"
-            with patch.object(main, "ENDPOINTS_FILE", endpoints), patch.object(main, "CASES_FILE", cases), \
-                 patch.object(main, "REMARKS_FILE", remarks):
-                main.ensure_cli_input_files()
+            with patch.object(app_settings, "ENDPOINTS_FILE", endpoints), patch.object(app_settings, "CASES_FILE", cases), \
+                 patch.object(app_settings, "REMARKS_FILE", remarks):
+                app_settings.ensure_cli_input_files()
                 self.assertEqual(endpoints.read_bytes(), b"")
                 self.assertEqual(cases.read_bytes(), b"")
                 self.assertEqual(remarks.read_bytes(), b"")
                 endpoints.write_text("one.html\n", encoding="utf-8")
                 cases.write_text("Normal Payment\n", encoding="utf-8")
                 remarks.write_text("Remark\n", encoding="utf-8")
-                main.ensure_cli_input_files()
+                app_settings.ensure_cli_input_files()
                 self.assertEqual(endpoints.read_text(encoding="utf-8"), "one.html\n")
                 self.assertEqual(cases.read_text(encoding="utf-8"), "Normal Payment\n")
                 self.assertEqual(remarks.read_text(encoding="utf-8"), "Remark\n")
@@ -141,10 +161,10 @@ class CliInputTests(unittest.TestCase):
                 root = Path(directory)
                 existing = root / existing_name
                 existing.write_text("existing\n", encoding="utf-8")
-                with patch.object(main, "ENDPOINTS_FILE", root / "endpoints.txt"), \
-                     patch.object(main, "CASES_FILE", root / "cases.txt"), \
-                     patch.object(main, "REMARKS_FILE", root / "remarks.txt"):
-                    main.ensure_cli_input_files()
+                with patch.object(app_settings, "ENDPOINTS_FILE", root / "endpoints.txt"), \
+                     patch.object(app_settings, "CASES_FILE", root / "cases.txt"), \
+                     patch.object(app_settings, "REMARKS_FILE", root / "remarks.txt"):
+                    app_settings.ensure_cli_input_files()
                 self.assertEqual(existing.read_text(encoding="utf-8"), "existing\n")
                 for missing_name in {"endpoints.txt", "cases.txt", "remarks.txt"} - {existing_name}:
                     self.assertEqual((root / missing_name).read_bytes(), b"")
@@ -156,6 +176,11 @@ class CliInputTests(unittest.TestCase):
             shutil.copy2(main.__file__, script)
             failure = subprocess.CompletedProcess([], 1, "", "Word unavailable")
             with patch.object(sys, "argv", [str(script), "--cli"]), \
+                 patch.object(startup, "APP_DIR", root), \
+                 patch.object(pipeline, "APP_DIR", root), \
+                 patch.object(app_settings, "ENDPOINTS_FILE", root / "endpoints.txt"), \
+                 patch.object(app_settings, "CASES_FILE", root / "cases.txt"), \
+                 patch.object(app_settings, "REMARKS_FILE", root / "remarks.txt"), \
                  patch("subprocess.run", return_value=failure), \
                  self.assertRaisesRegex(SystemExit, "Word unavailable"):
                 runpy.run_path(str(script), run_name="__main__")
@@ -170,14 +195,14 @@ class BrowserStartupTests(unittest.TestCase):
         playwright = Mock()
         browser = Mock()
         playwright.chromium.launch.return_value = browser
-        self.assertIs(main.launch_installed_browser(playwright, headless=True), browser)
+        self.assertIs(startup.launch_installed_browser(playwright, headless=True), browser)
         playwright.chromium.launch.assert_called_once_with(channel="chrome", headless=True)
 
     def test_falls_back_to_edge_if_chrome_is_unavailable(self):
         playwright = Mock()
         browser = Mock()
         playwright.chromium.launch.side_effect = [PlaywrightError("Chrome missing"), browser]
-        self.assertIs(main.launch_installed_browser(playwright, headless=True), browser)
+        self.assertIs(startup.launch_installed_browser(playwright, headless=True), browser)
         self.assertEqual(playwright.chromium.launch.call_count, 2)
         self.assertEqual(playwright.chromium.launch.call_args_list[0].kwargs["channel"], "chrome")
         self.assertEqual(playwright.chromium.launch.call_args_list[1].kwargs["channel"], "msedge")
@@ -186,7 +211,7 @@ class BrowserStartupTests(unittest.TestCase):
         playwright = Mock()
         playwright.chromium.launch.side_effect = [PlaywrightError("Chrome missing"), PlaywrightError("Edge missing")]
         with self.assertRaises(RuntimeError) as error:
-            main.launch_installed_browser(playwright, headless=True)
+            startup.launch_installed_browser(playwright, headless=True)
         self.assertIn("Edge missing", str(error.exception))
         self.assertIn("Chrome missing", str(error.exception))
         self.assertIn("install or repair", str(error.exception))
@@ -219,24 +244,25 @@ class GuiStartupTests(unittest.TestCase):
         self.text = stack.enter_context(patch("tkinter.Text"))
         self.dialog = stack.enter_context(patch("tkinter.filedialog.askopenfilename"))
         self.error = stack.enter_context(patch("tkinter.messagebox.showerror"))
-        self.thread = stack.enter_context(patch("main.threading.Thread"))
-        self.logger = stack.enter_context(patch("main.make_tee")).return_value
-        self.startup_log = stack.enter_context(patch("main.log_startup"))
-        stack.enter_context(patch("main.load_config", side_effect=lambda: deepcopy(main.DEFAULT_CONFIG)))
-        stack.enter_context(patch("main.load_endpoints", return_value=[]))
-        stack.enter_context(patch("main.load_case_titles", return_value=[]))
-        stack.enter_context(patch("main.load_remarks", return_value=[]))
-        self.save_remarks = stack.enter_context(patch("main.save_remarks"))
-        self.word = stack.enter_context(patch("main.check_word_available"))
-        self.browser = stack.enter_context(patch("main.check_browser_available"))
+        self.thread = stack.enter_context(patch("app.gui.threading.Thread"))
+        self.logger = stack.enter_context(patch("app.gui.make_tee")).return_value
+        self.startup_log = stack.enter_context(patch("app.gui.log_startup"))
+        stack.enter_context(patch("app.gui.load_config", side_effect=lambda: deepcopy(app_settings.DEFAULT_CONFIG)))
+        stack.enter_context(patch("app.gui.load_endpoints", return_value=[]))
+        stack.enter_context(patch("app.gui.load_case_titles", return_value=[]))
+        stack.enter_context(patch("app.gui.load_remarks", return_value=[]))
+        self.save_remarks = stack.enter_context(patch("app.gui.save_remarks"))
+        self.word = stack.enter_context(patch("app.gui.check_word_available"))
+        self.browser = stack.enter_context(patch("app.gui.check_browser_available"))
 
     def button(self, text):
         return next(call for call in self.buttons.call_args_list if call.kwargs.get("text") == text)
 
     def test_gui_is_shown_while_checks_run_and_enables_capture_afterwards(self):
-        main.run_gui()
+        gui.run_gui()
         self.root.deiconify.assert_called_once()
         self.root.mainloop.assert_called_once()
+        self.root.iconbitmap.assert_called_once_with(str(Path(main.__file__).resolve().with_name("app.ico")))
         capture = self.button("Capture & Inject into Word")
         self.assertEqual(capture.kwargs["state"], "disabled")
         finish = self.root.after.call_args.args[1]
@@ -250,7 +276,7 @@ class GuiStartupTests(unittest.TestCase):
         self.startup_log.assert_called_once_with("READY: Microsoft Word and browser checks passed")
 
     def test_gui_is_centered_before_being_shown(self):
-        main.run_gui()
+        gui.run_gui()
         self.root.geometry.assert_called_once_with("800x510+560+285")
         calls = self.root.method_calls
         self.assertLess(calls.index(unittest.mock.call.geometry("800x510+560+285")),
@@ -259,7 +285,7 @@ class GuiStartupTests(unittest.TestCase):
     def test_small_screen_starts_at_top_left(self):
         self.root.winfo_screenwidth.return_value = 640
         self.root.winfo_screenheight.return_value = 480
-        main.run_gui()
+        gui.run_gui()
         self.root.geometry.assert_called_once_with("800x510+0+0")
 
     def test_dependency_errors_are_logged_and_shown(self):
@@ -269,7 +295,7 @@ class GuiStartupTests(unittest.TestCase):
         ):
             with self.subTest(title=title):
                 check.side_effect = RuntimeError(failure)
-                main.run_gui()
+                gui.run_gui()
                 self.thread.call_args.kwargs["target"]()
                 self.root.after.call_args.args[1]()
                 self.assertIn(f"FAILED: {failure}", self.logger.call_args.args[0])
@@ -280,14 +306,14 @@ class GuiStartupTests(unittest.TestCase):
 
     def test_startup_log_write_failure_is_shown(self):
         self.startup_log.side_effect = OSError("permission denied")
-        main.run_gui()
+        gui.run_gui()
         self.thread.call_args.kwargs["target"]()
         self.root.after.call_args.args[1]()
         self.error.assert_called_with("Error", "Could not write startup.log: permission denied", parent=self.root)
         self.root.destroy.assert_called_once()
 
     def test_browse_filters_docx_and_preserves_selection_on_cancel(self):
-        main.run_gui()
+        gui.run_gui()
         browse = self.buttons.call_args_list[0].kwargs["command"]
         template = self.variables[0]
         template.get.return_value = "existing.docx"
@@ -297,8 +323,8 @@ class GuiStartupTests(unittest.TestCase):
         template.set.assert_called_once_with("existing.docx")
 
     def test_css_browse_filters_and_saves_selection(self):
-        with patch("main.save_config") as save:
-            main.run_gui()
+        with patch("app.gui.save_config") as save:
+            gui.run_gui()
             self.dialog.return_value = "style.css"
             self.buttons.call_args_list[1].kwargs["command"]()
         self.dialog.assert_called_with(parent=self.root, filetypes=[("CSS files", "*.css")])
@@ -308,8 +334,8 @@ class GuiStartupTests(unittest.TestCase):
     def test_css_controls_follow_checkbox_and_preserve_path(self):
         booleans = [Mock() for _ in range(6)]
         booleans[2].get.return_value = False
-        with patch("tkinter.BooleanVar", side_effect=booleans), patch("main.save_config"):
-            main.run_gui()
+        with patch("tkinter.BooleanVar", side_effect=booleans), patch("app.gui.save_config"):
+            gui.run_gui()
             self.entries.return_value.state.assert_called_with(["disabled"])
             self.buttons.return_value.state.assert_called_with(["disabled"])
             booleans[2].get.return_value = True
@@ -319,7 +345,7 @@ class GuiStartupTests(unittest.TestCase):
             self.variables[5].set.assert_not_called()
 
     def test_window_scrollbar_supports_mouse_wheel_without_hijacking_text(self):
-        main.run_gui()
+        gui.run_gui()
         self.scrollbar.assert_called_once_with(self.root, orient="vertical",
                                                command=self.canvas.return_value.yview)
         scroll = self.root.bind_all.call_args.args[1]
@@ -333,10 +359,10 @@ class GuiStartupTests(unittest.TestCase):
 
     def test_open_project_folder_uses_current_title_and_reports_errors(self):
         with tempfile.TemporaryDirectory() as directory, \
-             patch.object(main, "APP_DIR", Path(directory)), \
-             patch("main.os.startfile") as startfile, \
+             patch.object(gui, "APP_DIR", Path(directory)), \
+             patch("app.gui.os.startfile") as startfile, \
              patch("tkinter.messagebox.showinfo") as info:
-            main.run_gui()
+            gui.run_gui()
             open_folder = self.button("Open project folder").kwargs["command"]
             title = self.variables[1]
             title.get.return_value = "  "
@@ -363,8 +389,8 @@ class GuiStartupTests(unittest.TestCase):
     def test_details_toggle_persists_visibility(self):
         booleans = [Mock() for _ in range(6)]
         booleans[3].get.side_effect = [False, False, False, True]
-        with patch("tkinter.BooleanVar", side_effect=booleans), patch("main.save_config") as save:
-            main.run_gui()
+        with patch("tkinter.BooleanVar", side_effect=booleans), patch("app.gui.save_config") as save:
+            gui.run_gui()
             self.buttons.call_args_list[2].kwargs["command"]()
         booleans[3].set.assert_called_once_with(True)
         self.assertTrue(save.call_args.args[0]["show_details"])
@@ -373,8 +399,8 @@ class GuiStartupTests(unittest.TestCase):
     def test_website_css_checkbox_is_persisted_and_manual_login_is_hidden(self):
         booleans = [Mock() for _ in range(6)]
         booleans[4].get.return_value = True
-        with patch("tkinter.BooleanVar", side_effect=booleans), patch("main.save_config") as save:
-            main.run_gui()
+        with patch("tkinter.BooleanVar", side_effect=booleans), patch("app.gui.save_config") as save:
+            gui.run_gui()
             self.checkbuttons.call_args_list[2].kwargs["command"]()
         self.assertTrue(save.call_args.args[0]["disable_website_css"])
         labels = [call.kwargs["text"] for call in self.checkbuttons.call_args_list]
@@ -382,7 +408,7 @@ class GuiStartupTests(unittest.TestCase):
         self.assertFalse(any("Visible browser" in label for label in labels))
 
     def test_checkboxes_use_two_columns_and_two_rows(self):
-        main.run_gui()
+        gui.run_gui()
         positions = [(call.kwargs["row"], call.kwargs["column"])
                      for call in self.checkbuttons.return_value.grid.call_args_list]
         self.assertEqual(positions, [(0, 0), (0, 1), (1, 0), (1, 1)])
@@ -390,16 +416,16 @@ class GuiStartupTests(unittest.TestCase):
     def test_magic_css_checkbox_is_persisted_separately(self):
         booleans = [Mock() for _ in range(6)]
         booleans[5].get.return_value = True
-        with patch("tkinter.BooleanVar", side_effect=booleans), patch("main.save_config") as save:
-            main.run_gui()
+        with patch("tkinter.BooleanVar", side_effect=booleans), patch("app.gui.save_config") as save:
+            gui.run_gui()
             self.checkbuttons.call_args_list[3].kwargs["command"]()
         self.assertTrue(save.call_args.args[0]["disable_magic_css_on_html"])
         labels = [call.kwargs["text"] for call in self.checkbuttons.call_args_list]
         self.assertIn("Disable Magic CSS from HTML", labels)
 
     def test_image_dimensions_are_saved_and_split_checkbox_is_removed(self):
-        with patch("main.save_config") as save:
-            main.run_gui()
+        with patch("app.gui.save_config") as save:
+            gui.run_gui()
             labels = [call.kwargs["text"] for call in self.checkbuttons.call_args_list]
             self.assertNotIn("Split oversize image", labels)
             self.variables[3].get.return_value = "15"
@@ -420,9 +446,9 @@ class GuiStartupTests(unittest.TestCase):
         boxes[0].get.return_value = "one\ntwo\nthree\n"
         boxes[1].get.return_value = "Normal Payment\n\nOther"
         boxes[2].get.return_value = "  Transaksi berhasil dengan reff: (#RRN) TEST saja  \n\nThird"
-        with patch("main.save_config"), patch("main.save_endpoints") as save_endpoints, \
-             patch("main.save_case_titles") as save_titles:
-            main.run_gui()
+        with patch("app.gui.save_config"), patch("app.gui.save_endpoints") as save_endpoints, \
+             patch("app.gui.save_case_titles") as save_titles:
+            gui.run_gui()
             self.variables[2].get.return_value = "1"
             self.variables[3].get.return_value = "13"
             self.variables[4].get.return_value = "18"
@@ -436,11 +462,11 @@ class GuiStartupTests(unittest.TestCase):
         self.text.side_effect = boxes
         for box in boxes:
             box.get.return_value = ""
-        with patch("main.save_config"), patch("main.save_endpoints"), \
-             patch("main.save_case_titles"), patch("main.clear_app_settings"), \
+        with patch("app.gui.save_config"), patch("app.gui.save_endpoints"), \
+             patch("app.gui.save_case_titles"), patch("app.gui.clear_app_settings"), \
              patch("tkinter.messagebox.askyesno", return_value=True), \
              patch("tkinter.messagebox.showinfo"):
-            main.run_gui()
+            gui.run_gui()
             self.variables[2].get.return_value = "1"
             self.variables[3].get.return_value = "13"
             self.variables[4].get.return_value = "18"
@@ -468,11 +494,11 @@ class GuiStartupTests(unittest.TestCase):
         boxes[0].get.return_value = "one"
         boxes[1].get.return_value = "Case"
         boxes[2].get.return_value = ""
-        with patch("main.save_config"), patch("main.save_endpoints"), \
-             patch("main.save_case_titles"), patch("main.run_pipeline") as pipeline, \
+        with patch("app.gui.save_config"), patch("app.gui.save_endpoints"), \
+             patch("app.gui.save_case_titles"), patch("app.gui.run_pipeline") as pipeline, \
              patch("tkinter.ttk.Label") as labels, patch("tkinter.messagebox.showinfo"), \
              patch("tkinter.messagebox.showerror"):
-            main.run_gui()
+            gui.run_gui()
             self.variables[2].get.return_value = "1"
             self.variables[3].get.return_value = "13"
             self.variables[4].get.return_value = "18"
@@ -492,11 +518,11 @@ class GuiStartupTests(unittest.TestCase):
         boxes[0].get.return_value = "one"
         boxes[1].get.return_value = "Case"
         boxes[2].get.return_value = ""
-        with patch("main.save_config"), patch("main.save_endpoints"), \
-             patch("main.save_case_titles"), patch("main.run_pipeline") as pipeline, \
+        with patch("app.gui.save_config"), patch("app.gui.save_endpoints"), \
+             patch("app.gui.save_case_titles"), patch("app.gui.run_pipeline") as pipeline, \
              patch("tkinter.messagebox.askyesno", side_effect=[False, True]) as confirm, \
              patch("tkinter.messagebox.showinfo") as info:
-            main.run_gui()
+            gui.run_gui()
             self.root.title.assert_called_once_with("Auto Web Capture v1.1")
             self.assertEqual(self.button("Stop").kwargs["state"], "disabled")
             self.variables[2].get.return_value = "1"

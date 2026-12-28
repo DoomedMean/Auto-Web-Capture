@@ -13,7 +13,8 @@ from docx.oxml.ns import qn
 from docx.shared import Cm
 from PIL import Image
 
-import main
+from app import pipeline, word
+from app import settings as app_settings
 
 
 def add_case(doc, number, title, header=False):
@@ -28,8 +29,8 @@ def add_case(doc, number, title, header=False):
 class CaseTitleTests(unittest.TestCase):
     def setUp(self):
         selector = patch.object(
-            main, "select_case_tables",
-            side_effect=lambda doc, path, page, log: [table for table in doc.tables if main.case_row(table) is not None],
+            pipeline, "select_case_tables",
+            side_effect=lambda doc, path, page, log: [table for table in doc.tables if word.case_row(table) is not None],
         )
         selector.start()
         self.addCleanup(selector.stop)
@@ -56,15 +57,15 @@ class CaseTitleTests(unittest.TestCase):
                 "/x8AAwMCAO+/aN8AAAAASUVORK5CYII="))
             for requested in (6, 20):
                 with self.subTest(requested=requested):
-                    cfg = {**main.DEFAULT_CONFIG, "template": "template.docx", "title": f"Test {requested}",
+                    cfg = {**app_settings.DEFAULT_CONFIG, "template": "template.docx", "title": f"Test {requested}",
                            "page": 1, "image_width_cm": requested, "image_height_cm": 12,
                            "split_oversize_image": False}
-                    with patch.object(main, "APP_DIR", root), \
-                         patch.object(main, "ENDPOINTS_FILE", root / "endpoints.txt"), \
-                         patch.object(main, "CASES_FILE", root / "cases.txt"), \
-                         patch.object(main, "REMARKS_FILE", root / "remarks.txt"), \
-                         patch.object(main, "take_screenshots", return_value=([image], {})) as capture:
-                        output, _ = main._run_pipeline(cfg, ["one"], lambda _: None, None, {})
+                    with patch.object(pipeline, "APP_DIR", root), \
+                         patch.object(app_settings, "ENDPOINTS_FILE", root / "endpoints.txt"), \
+                         patch.object(app_settings, "CASES_FILE", root / "cases.txt"), \
+                         patch.object(app_settings, "REMARKS_FILE", root / "remarks.txt"), \
+                         patch.object(pipeline, "take_screenshots", return_value=([image], {})) as capture:
+                        output, _ = pipeline._run_pipeline(cfg, ["one"], lambda _: None, None, {})
                     saved = Document(str(output))
                     shape = saved.inline_shapes[0]
                     self.assertAlmostEqual(shape.width.cm, requested, places=2)
@@ -82,12 +83,12 @@ class CaseTitleTests(unittest.TestCase):
     def test_title_file_preserves_empty_lines_and_uses_config_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings" / "cases.txt"
-            with patch.object(main, "CASES_FILE", path):
-                self.assertEqual(main.load_case_titles(), [])
-                main.save_case_titles(["Normal Inquiry", "", "Normal Payment", ""])
-                self.assertEqual(main.load_case_titles(), ["Normal Inquiry", "", "Normal Payment", ""])
-                main.save_case_titles([])
-                self.assertEqual(main.load_case_titles(), [])
+            with patch.object(app_settings, "CASES_FILE", path):
+                self.assertEqual(app_settings.load_case_titles(), [])
+                app_settings.save_case_titles(["Normal Inquiry", "", "Normal Payment", ""])
+                self.assertEqual(app_settings.load_case_titles(), ["Normal Inquiry", "", "Normal Payment", ""])
+                app_settings.save_case_titles([])
+                self.assertEqual(app_settings.load_case_titles(), [])
 
     def test_case_numbers_follow_last_component_and_existing_layout(self):
         for number, next_number in (("1", "2"), ("1.1", "1.2"), ("1.1.1", "1.1.2"), ("1.09", "1.10")):
@@ -95,11 +96,11 @@ class CaseTitleTests(unittest.TestCase):
                 with self.subTest(number=number, header=header):
                     doc = Document()
                     table = add_case(doc, number, "Normal Inquiry", header)
-                    self.assertEqual(main.case_row(table), 1 if header else 0)
-                    tables = main.ensure_case_tables(doc, [table], 2, lambda _: None)
+                    self.assertEqual(word.case_row(table), 1 if header else 0)
+                    tables = word.ensure_case_tables(doc, [table], 2, lambda _: None)
                     new_table = tables[1]
-                    self.assertEqual(new_table.cell(main.case_row(new_table), 0).text, next_number)
-                    self.assertEqual(new_table.cell(main.case_row(new_table), 1).text, "Normal Inquiry")
+                    self.assertEqual(new_table.cell(word.case_row(new_table), 0).text, next_number)
+                    self.assertEqual(new_table.cell(word.case_row(new_table), 1).text, "Normal Inquiry")
 
     def test_existing_and_new_cases_follow_first_case_number(self):
         doc = Document()
@@ -110,11 +111,11 @@ class CaseTitleTests(unittest.TestCase):
         add_case(doc, "1.1", "Second", header=True)
         doc.add_page_break()
         add_case(doc, "9.9", "Unselected")
-        tables = main.ensure_case_tables(doc, doc.tables, 2, lambda _: None)
+        tables = word.ensure_case_tables(doc, doc.tables, 2, lambda _: None)
         self.assertEqual(tables[2].cell(0, 0).text, "9.9")
         doc._element.body.remove(tables[2]._tbl)
-        tables = main.ensure_case_tables(doc, doc.tables, 3, lambda _: None)
-        numbers = [table.cell(main.case_row(table), 0).text for table in tables]
+        tables = word.ensure_case_tables(doc, doc.tables, 3, lambda _: None)
+        numbers = [table.cell(word.case_row(table), 0).text for table in tables]
         self.assertEqual(numbers, ["3.1", "3.2", "3.3"])
 
     def test_pipeline_updates_existing_and_copied_titles_and_injects_images(self):
@@ -134,24 +135,24 @@ class CaseTitleTests(unittest.TestCase):
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
                 "/x8AAwMCAO+/aN8AAAAASUVORK5CYII="
             ))
-            cfg = {**main.DEFAULT_CONFIG, "template": "template.docx", "title": "Test", "page": 4}
+            cfg = {**app_settings.DEFAULT_CONFIG, "template": "template.docx", "title": "Test", "page": 4}
             sources = ["one", "two", "three", "four"]
-            with patch.object(main, "APP_DIR", root), \
-                 patch.object(main, "ENDPOINTS_FILE", root / "endpoints.txt"), \
-                 patch.object(main, "CASES_FILE", cases), \
-                 patch.object(main, "REMARKS_FILE", root / "remarks.txt"), \
-                 patch.object(main, "take_screenshots", return_value=([image], {})) as capture, \
-                 patch.object(main, "update_toc_page_numbers"):
-                output, _ = main._run_pipeline(cfg, sources, lambda _: None, None, {})
+            with patch.object(pipeline, "APP_DIR", root), \
+                 patch.object(app_settings, "ENDPOINTS_FILE", root / "endpoints.txt"), \
+                 patch.object(app_settings, "CASES_FILE", cases), \
+                 patch.object(app_settings, "REMARKS_FILE", root / "remarks.txt"), \
+                 patch.object(pipeline, "take_screenshots", return_value=([image], {})) as capture, \
+                 patch.object(pipeline, "update_toc_page_numbers"):
+                output, _ = pipeline._run_pipeline(cfg, sources, lambda _: None, None, {})
             result = Document(str(output))
             tables = result.tables
             self.assertEqual(
-                [(table.cell(main.case_row(table), 0).text, table.cell(main.case_row(table), 1).text)
+                [(table.cell(word.case_row(table), 0).text, table.cell(word.case_row(table), 1).text)
                  for table in tables],
                 [("3.1", "Normal Payment"), ("3.2", ""), ("3.3", "Other payment"), ("3.4", "")],
             )
             for table in tables:
-                self.assertEqual(len(table.cell(main.case_row(table) + 1, 1)._tc.xpath(".//w:drawing")), 1)
+                self.assertEqual(len(table.cell(word.case_row(table) + 1, 1)._tc.xpath(".//w:drawing")), 1)
             self.assertEqual([call.args[1] for call in capture.call_args_list], sources)
             self.assertEqual((output.parent / "cases.txt").read_text(encoding="utf-8"), cases.read_text(encoding="utf-8"))
 
@@ -173,14 +174,14 @@ class CaseTitleTests(unittest.TestCase):
             remarks = root / "remarks.txt"
             remarks.write_text("  Transaksi berhasil dengan reff: (#RRN) TEST saja  \n\nThird (#RRN)\n",
                                encoding="utf-8")
-            cfg = {**main.DEFAULT_CONFIG, "template": "template.docx", "title": "Test", "page": 1}
+            cfg = {**app_settings.DEFAULT_CONFIG, "template": "template.docx", "title": "Test", "page": 1}
             values = [([], {"reff": "111"}), ([], {"reff": "222"}), ([], {}), ([], {})]
-            with patch.object(main, "APP_DIR", root), \
-                 patch.object(main, "ENDPOINTS_FILE", root / "endpoints.txt"), \
-                 patch.object(main, "CASES_FILE", root / "cases.txt"), \
-                 patch.object(main, "REMARKS_FILE", remarks), \
-                 patch.object(main, "take_screenshots", side_effect=values):
-                output, _ = main._run_pipeline(cfg, ["one", "two", "three", "four"], lambda _: None, None, {})
+            with patch.object(pipeline, "APP_DIR", root), \
+                 patch.object(app_settings, "ENDPOINTS_FILE", root / "endpoints.txt"), \
+                 patch.object(app_settings, "CASES_FILE", root / "cases.txt"), \
+                 patch.object(app_settings, "REMARKS_FILE", remarks), \
+                 patch.object(pipeline, "take_screenshots", side_effect=values):
+                output, _ = pipeline._run_pipeline(cfg, ["one", "two", "three", "four"], lambda _: None, None, {})
             saved = Document(str(output))
             actual = [[p.text for p in saved.tables[i].cell(2, 1).paragraphs]
                       for i in range(4)]
@@ -196,34 +197,34 @@ class CaseTitleTests(unittest.TestCase):
     def test_remark_replaces_all_rrn_tokens_without_altering_other_text(self):
         table = add_case(Document(), "1", "Test")
         table.cell(2, 1).text = "Result reff: xxx"
-        main.fill_remark(table, "(#RRN) / (RRN) / (rrn) / RRN", r"A\123", lambda _: None)
+        word.fill_remark(table, "(#RRN) / (RRN) / (rrn) / RRN", r"A\123", lambda _: None)
         self.assertEqual(table.cell(2, 1).text, r"A\123 / A\123 / A\123 / RRN")
 
     def test_remark_without_token_is_preserved_when_rrn_is_missing(self):
         table = add_case(Document(), "1", "Test")
         table.cell(2, 1).text = "Result reff: xxx"
         messages = []
-        main.fill_remark(table, "Manual remark", None, messages.append)
+        word.fill_remark(table, "Manual remark", None, messages.append)
         self.assertEqual(table.cell(2, 1).text, "Manual remark")
         self.assertFalse(any("RRN NOT FOUND" in message for message in messages))
 
     def test_unrecognized_rrn_text_is_unchanged(self):
         table = add_case(Document(), "1", "Test")
         table.cell(2, 1).text = "Result reff: xxx"
-        main.fill_remark(table, "reff: (rrn abc)", "123", lambda _: None)
+        word.fill_remark(table, "reff: (rrn abc)", "123", lambda _: None)
         self.assertEqual(table.cell(2, 1).text, "reff: (rrn abc)")
 
     def test_whitespace_only_remark_uses_default(self):
         table = add_case(Document(), "1", "Test")
         table.cell(2, 1).text = "Result reff: xxx"
-        main.fill_remark(table, "  ", "123", lambda _: None)
+        word.fill_remark(table, "  ", "123", lambda _: None)
         self.assertEqual(table.cell(2, 1).text, "Transaksi dengan reff: 123")
 
     def test_remarks_file_preserves_blank_lines(self):
         with tempfile.TemporaryDirectory() as directory, \
-             patch.object(main, "REMARKS_FILE", Path(directory) / "remarks.txt"):
-            main.save_remarks([" first  ", "", "reff: (#RRN) ", ""])
-            self.assertEqual(main.load_remarks(), [" first  ", "", "reff: (#RRN) ", ""])
+             patch.object(app_settings, "REMARKS_FILE", Path(directory) / "remarks.txt"):
+            app_settings.save_remarks([" first  ", "", "reff: (#RRN) ", ""])
+            self.assertEqual(app_settings.load_remarks(), [" first  ", "", "reff: (#RRN) ", ""])
 
 
 class WordPageSelectionTests(unittest.TestCase):
@@ -244,8 +245,8 @@ class WordPageSelectionTests(unittest.TestCase):
         }
 
     def select(self, page):
-        with patch.object(main, "word_page_layout", return_value=self.layout):
-            return main.select_case_tables(self.doc, Path("template.docx"), page, lambda _: None)
+        with patch.object(word, "word_page_layout", return_value=self.layout):
+            return word.select_case_tables(self.doc, Path("template.docx"), page, lambda _: None)
 
     def test_selects_case_starting_on_page_before_continuation_and_keeps_order(self):
         self.layout["pages"] = [0, 48, 49, 53, 54, 55]
@@ -279,15 +280,15 @@ class WordPageSelectionTests(unittest.TestCase):
             self.doc.save(str(template))
             original = template.read_bytes()
             self.layout["pages"] = [0, 48, 49, 53, 54, 55]
-            cfg = {**main.DEFAULT_CONFIG, "template": str(template), "title": "Test", "page": 53}
+            cfg = {**app_settings.DEFAULT_CONFIG, "template": str(template), "title": "Test", "page": 53}
             messages = []
-            with patch.object(main, "APP_DIR", root), \
-                 patch.object(main, "ENDPOINTS_FILE", root / "endpoints.txt"), \
-                 patch.object(main, "CASES_FILE", root / "cases.txt"), \
-                 patch.object(main, "REMARKS_FILE", root / "remarks.txt"), \
-                 patch.object(main, "word_page_layout", return_value=self.layout), \
-                 patch.object(main, "take_screenshots", return_value=([], {})):
-                output, _ = main._run_pipeline(cfg, ["one", "two"], messages.append, None, {})
+            with patch.object(pipeline, "APP_DIR", root), \
+                 patch.object(app_settings, "ENDPOINTS_FILE", root / "endpoints.txt"), \
+                 patch.object(app_settings, "CASES_FILE", root / "cases.txt"), \
+                 patch.object(app_settings, "REMARKS_FILE", root / "remarks.txt"), \
+                 patch.object(word, "word_page_layout", return_value=self.layout), \
+                 patch.object(pipeline, "take_screenshots", return_value=([], {})):
+                output, _ = pipeline._run_pipeline(cfg, ["one", "two"], messages.append, None, {})
             saved = Document(str(output))
             self.assertEqual(template.read_bytes(), original)
             self.assertEqual(saved.tables[1].cell(0, 1).text, "First")
@@ -297,9 +298,9 @@ class WordPageSelectionTests(unittest.TestCase):
 
     def test_word_pagination_errors_are_reported(self):
         failure = subprocess.CompletedProcess([], 1, stdout="", stderr="Word failed")
-        with patch.object(main.subprocess, "run", return_value=failure), \
+        with patch.object(word.subprocess, "run", return_value=failure), \
              self.assertRaisesRegex(RuntimeError, "Word failed"):
-            main.word_page_layout(Path("template.docx"), lambda _: None)
+            word.word_page_layout(Path("template.docx"), lambda _: None)
 
 
 if __name__ == "__main__":

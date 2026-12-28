@@ -7,6 +7,8 @@ from unittest.mock import Mock, patch
 from playwright.sync_api import sync_playwright
 
 import main
+from app import capture, startup
+from app import stop as app_stop
 
 
 class SoapRegionTests(unittest.TestCase):
@@ -14,7 +16,7 @@ class SoapRegionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
         try:
-            cls.browser = main.launch_installed_browser(cls.playwright, headless=True)
+            cls.browser = startup.launch_installed_browser(cls.playwright, headless=True)
         except RuntimeError as exc:
             cls.playwright.stop()
             raise unittest.SkipTest(str(exc))
@@ -36,7 +38,7 @@ class SoapRegionTests(unittest.TestCase):
         <p class="server-content">Content</p>
         """)
 
-        page.evaluate(main.JS_DISABLE_MAGIC_CSS)
+        page.evaluate(capture.JS_DISABLE_MAGIC_CSS)
 
         self.assertEqual(page.locator("#MagiCSS-bookmarklet").count(), 0)
         self.assertEqual(page.locator('[data-style-created-by="magicss"]').count(), 0)
@@ -55,7 +57,7 @@ class SoapRegionTests(unittest.TestCase):
         </body>
         """)
 
-        page.evaluate(main.JS_APPLY_CUSTOM_CSS, ".sample { color: green; }")
+        page.evaluate(capture.JS_APPLY_CUSTOM_CSS, ".sample { color: green; }")
 
         self.assertEqual(page.locator(".sample").evaluate(
             "(element) => getComputedStyle(element).color"), "rgb(0, 128, 0)")
@@ -75,7 +77,7 @@ class SoapRegionTests(unittest.TestCase):
           </dd></dl>
         </div>
         """)
-        region = page.evaluate(main.JS_FIND_REGION, ["1", "Raw", "Raw", "SOAP", "LOG"])
+        region = page.evaluate(capture.JS_FIND_REGION, ["1", "Raw", "Raw", "SOAP", "LOG"])
         bounds = page.evaluate("""() => {
             const lines = document.querySelectorAll('.line');
             return {top: lines[1].getBoundingClientRect().top + scrollY,
@@ -89,7 +91,7 @@ class SoapRegionTests(unittest.TestCase):
         self.assertAlmostEqual(region["width"], line["width"])
 
         page.locator(".line").nth(3).evaluate("el => el.remove()")
-        region = page.evaluate(main.JS_FIND_REGION, ["1", "Raw", "Raw", "SOAP", "LOG"])
+        region = page.evaluate(capture.JS_FIND_REGION, ["1", "Raw", "Raw", "SOAP", "LOG"])
         bottom = page.locator("dd").evaluate("el => el.getBoundingClientRect().bottom + scrollY")
         self.assertFalse(region["endsBeforeLine"])
         self.assertAlmostEqual(region["y"] + region["height"], bottom)
@@ -107,10 +109,10 @@ class SoapRegionTests(unittest.TestCase):
             ("soap_raw", "Raw", "Raw", "SOAP", "LOG")
         ])
         with tempfile.TemporaryDirectory() as directory, \
-             patch("main.launch_installed_browser", return_value=browser), \
-             patch("main.handlers.pick_handler", return_value=handler), \
+             patch("app.capture.launch_installed_browser", return_value=browser), \
+             patch("app.capture.handlers.pick_handler", return_value=handler), \
              patch("playwright.sync_api.sync_playwright"):
-            main.take_screenshots({"manual_login": False}, "https://example.test",
+            capture.take_screenshots({"manual_login": False}, "https://example.test",
                                   Path(directory), lambda _: None)
         self.assertEqual(page.screenshot.call_args.kwargs["clip"]["height"], 120)
         self.assertEqual(page.evaluate.call_args.args[1][-2:], ["SOAP", "LOG"])
@@ -119,15 +121,15 @@ class SoapRegionTests(unittest.TestCase):
         clip = {"x": 4, "y": 10, "width": 100, "height": 270}
         for points in ([70, 150, 235], []):
             with self.subTest(points=points):
-                parts = main.split_capture_clip(clip, 1, points)
+                parts = capture.split_capture_clip(clip, 1, points)
                 self.assertEqual(parts[0]["y"], clip["y"])
                 self.assertEqual(parts[-1]["y"] + parts[-1]["height"], 280)
                 self.assertTrue(all(0 < part["height"] <= 100 for part in parts))
                 for previous, following in zip(parts, parts[1:]):
                     self.assertEqual(previous["y"] + previous["height"], following["y"])
-        self.assertEqual(main.split_capture_clip(clip, 1, [70, 150, 235])[0]["height"], 60)
+        self.assertEqual(capture.split_capture_clip(clip, 1, [70, 150, 235])[0]["height"], 60)
         with self.assertRaisesRegex(ValueError, "Height Image is too small"):
-            main.split_capture_clip(clip, 0.001, [])
+            capture.split_capture_clip(clip, 0.001, [])
 
     def test_tall_soap_capture_saves_all_split_parts(self):
         page = Mock()
@@ -143,17 +145,17 @@ class SoapRegionTests(unittest.TestCase):
             ("soap_raw", "Raw", "Raw", "SOAP", "LOG")
         ])
         with tempfile.TemporaryDirectory() as directory, \
-             patch("main.launch_installed_browser", return_value=browser), \
-             patch("main.handlers.pick_handler", return_value=handler), \
+             patch("app.capture.launch_installed_browser", return_value=browser), \
+             patch("app.capture.handlers.pick_handler", return_value=handler), \
              patch("playwright.sync_api.sync_playwright"):
-            paths, _ = main.take_screenshots({"manual_login": False, "_max_image_aspect_ratio": 1},
+            paths, _ = capture.take_screenshots({"manual_login": False, "_max_image_aspect_ratio": 1},
                                              "https://example.test", Path(directory), lambda _: None)
         clips = [call.kwargs["clip"] for call in page.screenshot.call_args_list]
         self.assertEqual([clip["height"] for clip in clips], [60, 80, 85, 45])
         self.assertTrue(all(f"part{i:02d}" in path.name for i, path in enumerate(paths, 1)))
 
     def test_stop_during_screenshot_closes_browser(self):
-        stop = main.StopController()
+        stop = app_stop.StopController()
         page = Mock()
         page.evaluate.side_effect = [
             None, [{"id": "1", "source": "", "type": "x"}],
@@ -165,11 +167,11 @@ class SoapRegionTests(unittest.TestCase):
         browser.new_context.return_value.new_page.return_value = page
         handler = SimpleNamespace(NAME="raw", build_regions=lambda entry: [("soap", "Raw", "Raw", "SOAP", "LOG")])
         with tempfile.TemporaryDirectory() as directory, \
-             patch("main.launch_installed_browser", return_value=browser), \
-             patch("main.handlers.pick_handler", return_value=handler), \
+             patch("app.capture.launch_installed_browser", return_value=browser), \
+             patch("app.capture.handlers.pick_handler", return_value=handler), \
              patch("playwright.sync_api.sync_playwright"), \
-             self.assertRaises(main.StopRequested):
-            main.take_screenshots({"manual_login": False, "_max_image_aspect_ratio": 1, "_stop": stop},
+             self.assertRaises(app_stop.StopRequested):
+            capture.take_screenshots({"manual_login": False, "_max_image_aspect_ratio": 1, "_stop": stop},
                                   "https://example.test", Path(directory), lambda _: None)
         browser.close.assert_called_once()
         self.assertEqual(page.screenshot.call_count, 1)

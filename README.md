@@ -131,6 +131,10 @@ The output includes the generated Word document, screenshots grouped by test cas
 
 The `handlers/` package selects capture regions based on an entry's position, its `Type`, or the presence of a `Raw` field. Each handler module defines the labels that mark screenshot boundaries. To add a message type, create a handler module following the examples in that folder; the registry loads handler modules automatically. Rebuild the Windows distribution after changing handlers.
 
+## Source structure
+
+`main.py` starts the GUI or CLI. The `app/` package contains startup checks, settings, screenshot capture, Word processing, the capture pipeline, stop control, and the GUI in separate modules. Paths for settings, output, and bundled resources remain relative to the application, not the package.
+
 ## Git ignore file
 
 `.gitignore` excludes generated output (`Project/`, logs, and result files), Python bytecode and virtual environments, common tool caches, and Windows/Word temporary files. It does not ignore `config.json`, `endpoints.txt`, `cases.txt`, `remarks.txt`, or the Word template, since they are inputs the app needs. Review those files before committing if they contain private endpoints or other environment-specific information.
