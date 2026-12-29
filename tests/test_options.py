@@ -105,7 +105,7 @@ class CssTests(unittest.TestCase):
 
     def test_styles_after_login_before_reading_entries(self):
         page = Mock()
-        page.evaluate.side_effect = [None, None, None, [{"id": "1", "source": "", "type": "x"}]]
+        page.evaluate.side_effect = [None, None, None, [{"id": "1", "source": "", "type": "x", "values": {}}]]
         browser = Mock()
         browser.new_context.return_value.new_page.return_value = page
         handler = Mock(spec=["NAME", "build_regions"])
@@ -125,7 +125,7 @@ class CssTests(unittest.TestCase):
 
     def test_website_css_removed_before_custom_css_when_enabled(self):
         page = Mock()
-        page.evaluate.side_effect = [None, None, None, [{"id": "1", "source": "", "type": "x"}]]
+        page.evaluate.side_effect = [None, None, None, [{"id": "1", "source": "", "type": "x", "values": {}}]]
         browser = Mock()
         browser.new_context.return_value.new_page.return_value = page
         handler = Mock(spec=["NAME", "build_regions"])
@@ -154,7 +154,7 @@ class CssTests(unittest.TestCase):
 
     def test_magic_css_option_does_not_run_on_non_html_sources(self):
         page = Mock()
-        page.evaluate.side_effect = [None, [{"id": "1", "source": "", "type": "x"}]]
+        page.evaluate.side_effect = [None, [{"id": "1", "source": "", "type": "x", "values": {}}]]
         browser = Mock()
         browser.new_context.return_value.new_page.return_value = page
         handler = Mock(spec=["NAME", "build_regions"])
@@ -170,7 +170,7 @@ class CssTests(unittest.TestCase):
 
     def test_magic_css_option_runs_on_html_without_removing_server_css(self):
         page = Mock()
-        page.evaluate.side_effect = [None, None, [{"id": "1", "source": "", "type": "x"}]]
+        page.evaluate.side_effect = [None, None, [{"id": "1", "source": "", "type": "x", "values": {}}]]
         browser = Mock()
         browser.new_context.return_value.new_page.return_value = page
         handler = Mock(spec=["NAME", "build_regions"])

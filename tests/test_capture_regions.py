@@ -7,8 +7,81 @@ from unittest.mock import Mock, patch
 from playwright.sync_api import sync_playwright
 
 import main
+import handlers
 from app import capture, startup
 from app import stop as app_stop
+
+
+class ReferenceExtractionTests(unittest.TestCase):
+    def run_capture(self, first_type, first_rrn, response_rrns, skip_first_response=False):
+        labels = ["Id", "Corellation Id", "SEQUENCE_NUMBER", "!code", "TLBPNM",
+                  "TLXUFD", "FILLER", "isF2code"]
+        entries = [
+            {"id": "1", "type": first_type, "dir": "I", "source": "", "labels": labels,
+             "values": {"retrievalReferenceNumber": first_rrn}},
+        ]
+        entries.extend(
+            {"id": str(index + 2), "type": "dsp-abcs-response", "dir": "O",
+             "source": "FDS" if skip_first_response and index == 0 else "", "labels": labels,
+             "values": {"dspRetrievalReferenceNumber": rrn}}
+            for index, rrn in enumerate(response_rrns)
+        )
+        page = Mock()
+        page.evaluate.side_effect = lambda script, *args: (
+            entries if script == capture.JS_LIST_ENTRIES else
+            {"x": 4, "y": 10, "width": 100, "height": 20, "endsBeforeLine": False}
+            if script == capture.JS_FIND_REGION else None
+        )
+        browser = Mock()
+        browser.new_context.return_value.new_page.return_value = page
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("app.capture.launch_installed_browser", return_value=browser), \
+             patch("playwright.sync_api.sync_playwright"):
+            return capture.take_screenshots({"manual_login": False, "skip_sources": ["FDS"]},
+                                            "https://example.test", Path(directory), lambda _: None)
+
+    def test_bds_first_request_uses_all_dsp_regions_and_first_available_response_rrn(self):
+        paths, data = self.run_capture("dsp-abcs-request", "", ["", "  123  ", "456"])
+        self.assertEqual(data["reff"], "123")
+        self.assertEqual([path.name.split("_", 3)[-1] for path in paths[:3]],
+                         ["part1.png", "part2.png", "part3.png"])
+        self.assertTrue(all("dsp-abcs-request" in path.name for path in paths[:3]))
+
+    def test_first_rrn_takes_precedence_and_skipped_responses_are_ignored(self):
+        _, data = self.run_capture("dsp-abcs-request", "incoming", ["response"])
+        self.assertEqual(data["reff"], "incoming")
+        _, data = self.run_capture("dsp-abcs-request", "", ["skipped", "kept"], True)
+        self.assertEqual(data["reff"], "kept")
+
+    def test_non_bds_does_not_use_dsp_response_and_missing_bds_rrn_remains_empty(self):
+        paths, data = self.run_capture("iso-8583-qris", "", ["response"])
+        self.assertEqual(data["reff"], "")
+        self.assertEqual(paths[0].name, "01_1_incoming_detail.png")
+        _, data = self.run_capture("dsp-abcs-request", "", ["", ""])
+        self.assertEqual(data["reff"], "")
+
+
+class HandlerSelectionTests(unittest.TestCase):
+    def test_first_and_other_entries_keep_their_capture_boundaries(self):
+        entry = {"type": "http://*", "dir": "I", "index": 0, "count": 2,
+                 "labels": ["Id", "Corellation Id", "Raw", "!code"]}
+        handler = handlers.pick_handler(entry)
+        self.assertIs(handler, handlers.other)
+        self.assertEqual(handler.build_regions(entry), [("detail", "Id", "!code")])
+        entry["labels"].remove("!code")
+        self.assertEqual(handler.build_regions(entry), [("detail", "Id", None)])
+        entry["index"] = 1
+        self.assertIs(handlers.pick_handler(entry), handlers.other_raw)
+        entry["labels"].remove("Raw")
+        self.assertIs(handlers.pick_handler(entry), handlers.other)
+        self.assertEqual(handler.build_regions(entry), [("header", "Id", None)])
+        entry["labels"].append("!code")
+        self.assertEqual(handler.build_regions(entry), [("header", "Id", "!code")])
+
+    def test_first_dsp_request_keeps_its_specific_handler(self):
+        entry = {"type": "dsp-abcs-request", "dir": "I", "index": 0, "count": 1,
+                 "labels": ["Id", "Corellation Id", "!code"]}
+        self.assertIs(handlers.pick_handler(entry), handlers.dsp_abcs_request)
 
 
 class SoapRegionTests(unittest.TestCase):
@@ -25,6 +98,27 @@ class SoapRegionTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.browser.close()
         cls.playwright.stop()
+
+    def test_other_missing_code_captures_to_end_of_entry(self):
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        page.set_content("""
+        <div class="log-entry" style="padding-bottom: 20px"><input type="hidden" id="idRaw_1" value="1">
+          <dl><dt>Id</dt><dd>1</dd><dt>Corellation Id</dt><dd>2</dd>
+            <dt>Last field</dt><dd>last value</dd></dl>
+        </div>
+        <div class="log-entry"><input type="hidden" id="idRaw_2" value="2">Next entry</div>
+        """)
+        entry = page.evaluate(capture.JS_LIST_ENTRIES)[0]
+        entry["index"] = 0
+        _, start, end = handlers.other.build_regions(entry)[0]
+        region = page.evaluate(capture.JS_FIND_REGION, ["1", start, end, None, None])
+        bottom = page.locator(".log-entry").first.bounding_box()
+        self.assertAlmostEqual(region["y"] + region["height"], bottom["y"] + bottom["height"])
+        self.assertGreater(region["y"] + region["height"],
+                           page.locator("dt", has_text="Last field").bounding_box()["y"])
+        missing = page.evaluate(capture.JS_FIND_REGION, ["1", "Id", "!missing", None, None])
+        self.assertEqual(missing["error"], "End label not found in ID 1: !missing")
 
     def test_magic_css_removal_keeps_regular_stylesheets(self):
         page = self.browser.new_page()
@@ -96,11 +190,35 @@ class SoapRegionTests(unittest.TestCase):
         self.assertFalse(region["endsBeforeLine"])
         self.assertAlmostEqual(region["y"] + region["height"], bottom)
 
+    def test_raw_format_detects_xmlnsc_and_captures_until_log(self):
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        page.set_content("""
+        <div class="log-entry"><input type="hidden" id="idRaw_1" value="1">
+          <dl><dt>Raw</dt><dd>
+            <div class="line">1 HEADER</div>
+            <div class="line">2 XMLNSCExtra</div>
+            <div class="line">3 xmlnsc (0x01000000)</div>
+            <div class="line">4 payload</div>
+            <div class="line">5 LOG: footer</div>
+          </dd></dl>
+        </div>
+        """)
+        entry = page.evaluate(capture.JS_LIST_ENTRIES)[0]
+        self.assertEqual(entry["raw_format"], "XMLNSC")
+        self.assertEqual(handlers.other_raw.build_regions(entry)[1],
+                         ("xmlnsc_raw", "Raw", "Raw", "XMLNSC", "LOG"))
+        region = page.evaluate(capture.JS_FIND_REGION, ["1", "Raw", "Raw", "XMLNSC", "LOG"])
+        lines = page.locator(".line")
+        self.assertAlmostEqual(region["y"], lines.nth(2).bounding_box()["y"])
+        self.assertAlmostEqual(region["y"] + region["height"], lines.nth(4).bounding_box()["y"])
+        self.assertTrue(region["endsBeforeLine"])
+
     def test_capture_does_not_add_padding_into_log_line(self):
         page = Mock()
         page.evaluate.side_effect = [
             None,
-            [{"id": "1", "source": "", "type": "x"}],
+            [{"id": "1", "source": "", "type": "x", "values": {}}],
             {"x": 0, "y": 100, "width": 200, "height": 120, "endsBeforeLine": True},
         ]
         browser = Mock()
@@ -116,6 +234,24 @@ class SoapRegionTests(unittest.TestCase):
                                   Path(directory), lambda _: None)
         self.assertEqual(page.screenshot.call_args.kwargs["clip"]["height"], 120)
         self.assertEqual(page.evaluate.call_args.args[1][-2:], ["SOAP", "LOG"])
+
+    def test_capture_does_not_add_padding_past_entry_when_code_is_missing(self):
+        page = Mock()
+        page.evaluate.side_effect = [
+            None,
+            [{"id": "1", "source": "", "type": "x", "dir": "I", "values": {},
+              "labels": ["Id", "Corellation Id"]}],
+            {"x": 0, "y": 100, "width": 200, "height": 120, "endsBeforeLine": False},
+        ]
+        browser = Mock()
+        browser.new_context.return_value.new_page.return_value = page
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("app.capture.launch_installed_browser", return_value=browser), \
+             patch("playwright.sync_api.sync_playwright"):
+            capture.take_screenshots({"manual_login": False}, "https://example.test",
+                                     Path(directory), lambda _: None)
+        clip = page.screenshot.call_args.kwargs["clip"]
+        self.assertEqual(clip["y"] + clip["height"], 220)
 
     def test_tall_capture_is_split_without_gaps_or_oversized_parts(self):
         clip = {"x": 4, "y": 10, "width": 100, "height": 270}
@@ -135,7 +271,7 @@ class SoapRegionTests(unittest.TestCase):
         page = Mock()
         page.evaluate.side_effect = [
             None,
-            [{"id": "1", "source": "", "type": "x"}],
+            [{"id": "1", "source": "", "type": "x", "values": {}}],
             {"x": 4, "y": 10, "width": 92, "height": 270,
              "endsBeforeLine": True, "breaks": [70, 150, 235]},
         ]
@@ -158,7 +294,7 @@ class SoapRegionTests(unittest.TestCase):
         stop = app_stop.StopController()
         page = Mock()
         page.evaluate.side_effect = [
-            None, [{"id": "1", "source": "", "type": "x"}],
+            None, [{"id": "1", "source": "", "type": "x", "values": {}}],
             {"x": 4, "y": 10, "width": 92, "height": 270,
              "endsBeforeLine": True, "breaks": []},
         ]
@@ -212,6 +348,101 @@ class SoapRegionTests(unittest.TestCase):
         self.assertGreater(metrics["rawWidth"], metrics["valueWidth"])
         self.assertGreaterEqual(metrics["font"] * (15 / 2.54 * 72) / (metrics["width"] + 8), 7)
         self.assertEqual(page.locator(".content").text_content(), long_text)
+
+    def test_website_enhancement_enlarges_text_without_changing_colors_or_clipping(self):
+        page = self.browser.new_page(viewport={"width": 1600, "height": 1000})
+        self.addCleanup(page.close)
+        page.set_content("""
+        <style>
+          .log-entry { width: 1200px; background: #f9f9f9; color: #123456; font: 12px Arial; }
+          .key-value-list { display: grid; grid-template-columns: 300px minmax(0, 1fr); }
+          .key-value-list dt { color: #345678; }
+          .key-value-list pre { width: 100%; font-size: 12px; }
+          .syntaxhighlighter, .syntaxhighlighter div, .syntaxhighlighter code,
+          .syntaxhighlighter table, .syntaxhighlighter td {
+            font: normal 1em/1.1 Consolas, monospace !important;
+          }
+          .syntaxhighlighter .line table { width: auto !important; }
+          .syntaxhighlighter .line .number { width: 3em !important; color: #aaa; }
+          .syntaxhighlighter .no-wrap .line .content { white-space: pre !important; }
+          .syntaxhighlighter .string { color: blue; }
+        </style>
+        <div class="log-entry"><dl class="key-value-list">
+          <dt></dt><dd><pre></pre></dd>
+        </dl><div class="syntaxhighlighter"><div class="lines no-wrap"><div class="line">
+          <table><tr><td class="number">1</td><td class="content"><code class="string"></code></td></tr></table>
+        </div></div></div></div>
+        """)
+        long_text = "longValue" * 60
+        page.locator("dt").evaluate("(el, text) => el.textContent = text", long_text)
+        page.locator("pre").evaluate("(el, text) => el.textContent = text", long_text)
+        page.locator(".string").evaluate("(el, text) => el.textContent = text", long_text)
+        properties = """() => Object.fromEntries(
+          ['.log-entry', 'dt', 'dd', '.string'].map(selector => {
+            const style = getComputedStyle(document.querySelector(selector));
+            return [selector, [style.color, style.backgroundColor, style.fontFamily]];
+          }))"""
+        before = page.evaluate(properties)
+        page.add_style_tag(path=str(Path(main.__file__).with_name("enhance-website.css")))
+        self.assertEqual(page.evaluate(properties), before)
+        metrics = page.evaluate("""() => {
+          const entry = document.querySelector('.log-entry');
+          const label = document.querySelector('dt');
+          const content = document.querySelector('.content');
+          const line = document.querySelector('.line');
+          return {
+            labelFont: parseFloat(getComputedStyle(label).fontSize),
+            rawFont: parseFloat(getComputedStyle(content).fontSize),
+            entryWidth: entry.getBoundingClientRect().width,
+            rawWidth: line.getBoundingClientRect().width,
+            overflow: [...document.querySelectorAll('dt, dd, pre, .content')]
+              .some(el => el.scrollWidth > el.clientWidth + 1),
+            lineOutside: content.getBoundingClientRect().right > line.getBoundingClientRect().right + 1
+          };
+        }""")
+        self.assertGreaterEqual(metrics["labelFont"] * (15 / 2.54 * 72) / (metrics["entryWidth"] + 8), 8)
+        self.assertGreaterEqual(metrics["rawFont"] * (15 / 2.54 * 72) / (metrics["rawWidth"] + 8), 7)
+        self.assertFalse(metrics["overflow"])
+        self.assertFalse(metrics["lineOutside"])
+        self.assertEqual(page.locator(".string").text_content(), long_text)
+
+    def test_website_enhancement_wraps_long_plain_values_in_table_layout(self):
+        page = self.browser.new_page(viewport={"width": 1600, "height": 1000})
+        self.addCleanup(page.close)
+        page.set_content("""
+        <style>
+          .log-entry { background: #f9f9f9; color: #123456; font: 12px Arial; }
+          .key-value-list { display: grid; grid-template-columns: minmax(300px, auto) 1fr; }
+          .key-value-list dd { margin: 0; color: #345678; }
+        </style>
+        <table width="100%"><tr><td><div class="log-entry"><dl class="key-value-list">
+          <dt>additionalDataPrivate</dt><dd></dd>
+        </dl></div></td></tr></table>
+        """)
+        long_text = "longValue" * 100
+        value = page.locator("dd")
+        value.evaluate("(el, text) => el.textContent = text", long_text)
+        original_style = value.evaluate("""el => {
+          const style = getComputedStyle(el);
+          return [style.color, style.backgroundColor, style.fontFamily];
+        }""")
+        page.add_style_tag(path=str(Path(main.__file__).with_name("enhance-website.css")))
+        metrics = page.evaluate("""() => {
+          const entry = document.querySelector('.log-entry');
+          const value = document.querySelector('dd');
+          const style = getComputedStyle(value);
+          return {
+            entryWidth: entry.getBoundingClientRect().width,
+            overflow: value.scrollWidth > value.clientWidth + 1,
+            fontSize: parseFloat(style.fontSize),
+            style: [style.color, style.backgroundColor, style.fontFamily]
+          };
+        }""")
+        self.assertLessEqual(metrics["entryWidth"], 1600)
+        self.assertFalse(metrics["overflow"])
+        self.assertEqual(metrics["fontSize"], 28)
+        self.assertEqual(metrics["style"], original_style)
+        self.assertEqual(value.text_content(), long_text)
 
     def test_soap_reference_line_fits_without_wrapping_and_uses_reference_colors(self):
         page = self.browser.new_page(viewport={"width": 1600, "height": 1000})

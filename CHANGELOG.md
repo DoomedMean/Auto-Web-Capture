@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2
+
+- Detect BDS cases automatically and use `dspRetrievalReferenceNumber` from a DSP response when the first message has no retrieval reference number.
+- Capture Raw messages in either SOAP or XMLNSC format.
+- Add `enhance-website.css` to enlarge and wrap text while retaining website colors and typography.
+
 ## v1.1
 
 - Resolve the configured starting page through Microsoft Word's repagination and displayed page numbers before selecting case tables, including ambiguity checks and support for continuing cases that span pages.

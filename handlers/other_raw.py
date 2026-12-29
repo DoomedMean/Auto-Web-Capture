@@ -1,13 +1,13 @@
-"""Any entry (not first/last/dsp) that has a Raw field, ex. Type = http://*: Id ... Corellation Id, then SOAP of Raw."""
+"""Capture the header and SOAP or XMLNSC section of a Raw field."""
 
 NAME = "other_raw"
-MATCH_ROLE = None
 MATCH_TYPE = None
-MATCH_LABEL = "Raw"   # picked when the entry has this label (checked after role and Type)
+MATCH_LABEL = "Raw"   # picked when the entry has this label (checked after first entry and Type)
 
 
 def build_regions(entry):
+    raw_format = entry.get("raw_format") or "SOAP"
     return [
         ("header", "Id", "Corellation Id"),         # Raw entries have no !code, so stop at Corellation Id
-        ("soap_raw", "Raw", "Raw", "SOAP", "LOG"),  # stop before LOG when present
+        (f"{raw_format.lower()}_raw", "Raw", "Raw", raw_format, "LOG"), # stop before LOG when present
     ]

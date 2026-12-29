@@ -523,7 +523,7 @@ class GuiStartupTests(unittest.TestCase):
              patch("tkinter.messagebox.askyesno", side_effect=[False, True]) as confirm, \
              patch("tkinter.messagebox.showinfo") as info:
             gui.run_gui()
-            self.root.title.assert_called_once_with("Auto Web Capture v1.1")
+            self.root.title.assert_called_once_with("Auto Web Capture v1.2")
             self.assertEqual(self.button("Stop").kwargs["state"], "disabled")
             self.variables[2].get.return_value = "1"
             self.variables[3].get.return_value = "15"

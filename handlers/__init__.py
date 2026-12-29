@@ -3,10 +3,10 @@ Handler registry.
 
 Every module in this folder is ONE capture function. A module must define:
     NAME          - short name used in the screenshot file name
-    MATCH_ROLE    - "first" (position of the entry on the page) or None
     MATCH_TYPE    - value of the entry's "Type" field (ex. "dsp-abcs-request") or None
     MATCH_DIR     - optional: also require this "Dir" value ("I" incoming / "O" outgoing)
     build_regions(entry) -> list of (suffix, start_label, end_label[, from_line[, before_line]])
+    end_label = None captures through the bottom of the entry
     from_line (optional) = start at the code line beginning with this text (ex. "SOAP")
                            inside the start_label value, instead of at the label itself
     before_line (optional) = stop before the first matching line after from_line;
@@ -14,10 +14,10 @@ Every module in this folder is ONE capture function. A module must define:
 
 `entry` is a dict: {"id", "type", "dir", "labels": [all <dt> labels], "index", "count"}.
 Each returned region becomes ONE screenshot, from the top of start_label
-to the bottom of end_label.
+to the bottom of end_label (or the entry when end_label is None).
 
 Dispatch order (see pick_handler):
-    1. role   -> incoming_first (first entry)
+    1. first  -> other.py (first entry, except dsp-abcs-request)
     2. type   -> dsp_abcs_request, dsp_abcs_response, ... (exact Type match)
     3. label  -> other_raw.py (entry has a Raw field)
     4. else   -> other.py
@@ -48,12 +48,9 @@ for _info in pkgutil.iter_modules(__path__):
 
 def pick_handler(entry):
     """Return the handler module that should capture this entry."""
-    # 1. position based (first / last entry of the page)
-    for mod in _MODULES:
-        role = getattr(mod, "MATCH_ROLE", None)
-        if (role == "first" and entry["index"] == 0) or \
-           (role == "last" and entry["index"] == entry["count"] - 1):
-            return mod
+    # 1. the first entry uses the fallback unless it is a DSP request
+    if entry["index"] == 0 and entry["type"] != "dsp-abcs-request":
+        return _FALLBACK
     # 2. exact Type based (and Dir, when the handler declares MATCH_DIR)
     for mod in _MODULES:
         if getattr(mod, "MATCH_TYPE", None) == entry["type"] and \

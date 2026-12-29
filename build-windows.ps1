@@ -25,9 +25,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Nuitka compilation failed.' }
 
     $stagedFile = Join-Path $stageDir 'AutoWebCapture.exe'
-    $cssFile = Join-Path $buildDir 'default.css'
-    if (-not (Test-Path -LiteralPath $cssFile)) {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'default.css') -Destination $cssFile
+    foreach ($cssName in @('default.css', 'enhance-website.css')) {
+        $cssFile = Join-Path $buildDir $cssName
+        if (-not (Test-Path -LiteralPath $cssFile)) {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $cssName) -Destination $cssFile
+        }
     }
     if (Test-Path -LiteralPath $outputFile) {
         [System.IO.File]::Replace($stagedFile, $outputFile, (Join-Path $stageDir 'previous.exe'))

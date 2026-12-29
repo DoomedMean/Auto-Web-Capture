@@ -1,0 +1,35 @@
+/* Keep the website's colors and typography while enlarging log text for Word. */
+.log-entry dt,
+.log-entry dd,
+.log-entry pre {
+  font-size: 28px !important;
+}
+
+.log-entry dt {
+  overflow-wrap: anywhere;
+}
+
+.log-entry dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.log-entry pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.log-entry .syntaxhighlighter {
+  font-size: 22px !important;
+}
+
+.log-entry .syntaxhighlighter .line table {
+  width: 100% !important;
+  table-layout: fixed;
+}
+
+.log-entry .syntaxhighlighter .line .content {
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

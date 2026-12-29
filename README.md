@@ -33,7 +33,7 @@ Build the application:
 powershell -ExecutionPolicy Bypass -File .\build-windows.ps1
 ```
 
-Distribute `build\AutoWebCapture.exe` and `build\default.css`, not the source tree or other build files. A successful build replaces the previous executable and copies the default CSS beside it if absent; an existing CSS file is not overwritten. If compilation fails, the previous executable remains intact.
+Distribute `build\AutoWebCapture.exe` and `build\default.css`, plus `build\enhance-website.css` if needed, not the source tree or other build files. A successful build replaces the previous executable and copies both CSS files beside it if absent; existing CSS files are not overwritten. If compilation fails, the previous executable remains intact.
 
 ### Running from source
 
@@ -85,6 +85,8 @@ Add one case title per line, in the same order as the endpoints. Each title repl
 
 Add one remark per endpoint, in the same order as the endpoints. Each remark replaces the entire expected-result paragraph containing `reff: xxx`. Use `(RRN)` or `(#RRN)` in a remark to insert that endpoint's `retrievalReferenceNumber`, for example `Transaksi tidak berhasil reff: (RRN) (rekening pasif)`. Tokens are case-insensitive; other text such as `(rrn abc)` is left unchanged. Spaces in remarks are preserved. Blank or whitespace-only or missing lines use `Transaksi dengan reff: <retrievalReferenceNumber>`. If the number is unavailable, the placeholder or default uses `RRN NOT FOUND`. Other paragraphs in the cell are retained. The app logs a warning if the expected-result row has no reference placeholder.
 
+For a BDS page whose first captured entry is `dsp-abcs-request`, the app uses the first non-empty `dspRetrievalReferenceNumber` from a `dsp-abcs-response` if the first entry has no `retrievalReferenceNumber`. Other pages continue to use the first captured entry's `retrievalReferenceNumber`.
+
 ## Run the app
 
 From the project directory, start the graphical interface:
@@ -97,7 +99,9 @@ The GUI displays the application version and lets you edit the template, title, 
 
 Use **Open project folder** to open the existing output folder for the current Word title. If the title is empty or the folder does not exist yet, the app displays a message.
 
-For readable MWUI screenshots, enable **Use custom CSS** with the default `default.css` beside the application, and enable **Disable website CSS**. You can also browse to a different stylesheet. The CSS path and Browse button are disabled when custom CSS is off. The GUI has a vertical scrollbar for reaching controls when the window is small or the log is visible. SOAP captures stop before the `LOG` line when present; otherwise they continue to the end of `Raw`.
+For readable MWUI screenshots, enable **Use custom CSS** with the default `default.css` beside the application, and enable **Disable website CSS**. You can also browse to a different stylesheet. The CSS path and Browse button are disabled when custom CSS is off. The GUI has a vertical scrollbar for reaching controls when the window is small or the log is visible. Raw captures automatically start at `SOAP` or `XMLNSC` and stop before the `LOG` line when present; otherwise they continue to the end of `Raw`.
+
+To retain the website's colors and general layout while enlarging log text, select `enhance-website.css` with **Use custom CSS** enabled and **Disable website CSS** off. For saved HTML that contains Magic CSS, enable **Disable Magic CSS from HTML** as needed. Long fields and raw lines may wrap to remain visible, and the larger text may produce more screenshot parts. Copy this CSS file to the target PC when using the Windows distribution.
 
 Each screenshot is inserted at Width Image with its aspect ratio preserved. Tall captures are automatically split into ordered images at Height Image, preferably between rows. Images in Word include a small transparent top gap, including on continuation pages. The app does not measure the Word table or page: choose dimensions that fit the template, including any repeated headers and spacing. Images may overflow the page or table if the configured dimensions are too large. SOAP screenshots use the full content width rather than including an empty label column.
 
@@ -129,7 +133,7 @@ The output includes the generated Word document, screenshots grouped by test cas
 
 ## Screenshot handlers
 
-The `handlers/` package selects capture regions based on an entry's position, its `Type`, or the presence of a `Raw` field. Each handler module defines the labels that mark screenshot boundaries. To add a message type, create a handler module following the examples in that folder; the registry loads handler modules automatically. Rebuild the Windows distribution after changing handlers.
+The `handlers/` package selects capture regions based on an entry's position, its `Type`, or the presence of a `Raw` field. `other.py` handles the first entry unless it is a DSP request, as well as entries without a more specific handler. Its captures run from `Id` to `!code`, or to the end of the entry if `!code` is missing. Each handler module defines the labels that mark screenshot boundaries. To add a message type, create a handler module following the examples in that folder; the registry loads handler modules automatically. Rebuild the Windows distribution after changing handlers.
 
 ## Source structure
 

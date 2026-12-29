@@ -21,18 +21,25 @@ JS_FIND_REGION = """
     // 2. find the <dt> labels inside that entry (exact text match, first hit)
     const dts = [...entry.querySelectorAll('dt')];
     const dtStart = dts.find(d => txt(d) === start);
-    const dtEnd = dts.find(d => txt(d) === end);
+    const dtEnd = end === null ? null : dts.find(d => txt(d) === end);
     if (!dtStart) return {error: 'Start label not found in ID ' + id + ': ' + start};
-    if (!dtEnd) return {error: 'End label not found in ID ' + id + ': ' + end};
-    const ddEnd = dtEnd.nextElementSibling || dtEnd;
-    // 3. region = top of start label ... bottom of end value, full entry width
+    if (end !== null && !dtEnd) return {error: 'End label not found in ID ' + id + ': ' + end};
+    const ddEnd = dtEnd ? (dtEnd.nextElementSibling || dtEnd) : entry;
+    // 3. region = top of start label ... bottom of end value or entry, full entry width
     let top = dtStart.getBoundingClientRect().top;
     let horizontal = entry.getBoundingClientRect();
     // optional: start at the code line that begins with `fromLine` (ex. "SOAP") inside the start value
     const lines = [...(dtStart.nextElementSibling || dtStart).querySelectorAll('.line')];
     let startIndex = -1;
     if (fromLine) {
-        startIndex = lines.findIndex(l => txt(l).replace(/\\s+/g, ' ').replace(/^\\d+\\s*/, '').startsWith(fromLine));
+        startIndex = lines.findIndex(l => {
+            const text = txt(l).replace(/\\s+/g, ' ').replace(/^\\d+\\s*/, '');
+            if (fromLine === 'SOAP' || fromLine === 'XMLNSC') {
+                const match = /^(SOAP|XMLNSC)(?:\\s|:|$)/i.exec(text);
+                return match && match[1].toUpperCase() === fromLine;
+            }
+            return text.startsWith(fromLine);
+        });
         const line = lines[startIndex];
         if (!line) return {error: 'Line starting with "' + fromLine + '" not found in ID ' + id};
         top = line.getBoundingClientRect().top;
@@ -69,9 +76,15 @@ JS_LIST_ENTRIES = """
             const dt = dts.find(d => txt(d) === label);
             return dt && dt.nextElementSibling ? txt(dt.nextElementSibling) : '';
         };
+        const raw = dts.find(d => txt(d) === 'Raw');
+        const rawLines = raw && raw.nextElementSibling ? [...raw.nextElementSibling.querySelectorAll('.line')] : [];
+        const rawFormat = rawLines.map(line => txt(line).replace(/^\\d+\\s*/, ''))
+            .map(line => /^(SOAP|XMLNSC)(?:\\s|:|$)/i.exec(line))
+            .find(match => match);
         return {id: input ? input.value.trim() : '', type: val('Type'), dir: val('Dir'),
                 source: val('Source'),
                 labels: dts.map(txt),
+                raw_format: rawFormat ? rawFormat[1].toUpperCase() : '',
                 values: Object.fromEntries(dts.map(d => [txt(d), val(txt(d))]))};
     }).filter(e => e.id);
 }
@@ -200,12 +213,16 @@ def take_screenshots(cfg, source, out_dir, log, ask_login=None):
             e["index"], e["count"] = pos, len(entries)
 
         shot_no = 0
-        data = {}   # values extracted by handlers (ex. {"reff": "674885421270"})
+        data = {"reff": entries[0]["values"].get("retrievalReferenceNumber", "")}
+        is_bds = entries[0]["type"] == "dsp-abcs-request"
         for e in entries:
             check_stop(stop)
             handler = handlers.pick_handler(e)            # incoming / outgoing / by type / other
-            log(f"ID {e['id']} type '{e['type']}' -> handler {handler.NAME}")
-            if hasattr(handler, "extract"):               # optional: handler pulls values for Word
+            handler_name = "incoming" if handler is handlers.other and e["index"] == 0 else handler.NAME
+            log(f"ID {e['id']} type '{e['type']}' -> handler {handler_name}")
+            if hasattr(handler, "extract") and (
+                handler is not handlers.dsp_abcs_response or (is_bds and not data.get("reff"))
+            ):
                 data.update(handler.extract(e))
             for region in handler.build_regions(e):
                 check_stop(stop)
@@ -214,20 +231,20 @@ def take_screenshots(cfg, source, out_dir, log, ask_login=None):
                 before_line = region[4] if len(region) > 4 else None
                 region = page.evaluate(JS_FIND_REGION, [e["id"], start, end, from_line, before_line])
                 if "error" in region:
-                    raise RuntimeError(f"ID {e['id']} ({handler.NAME}): {region['error']}")
+                    raise RuntimeError(f"ID {e['id']} ({handler_name}): {region['error']}")
                 # small padding so borders are not cut (no top padding when starting at a code line)
                 pad_top = 0 if from_line else 4
                 clip = {
                     "x": max(region["x"] - 4, 0), "y": max(region["y"] - pad_top, 0),
                     "width": region["width"] + 8,
-                    "height": region["height"] + pad_top + (0 if region["endsBeforeLine"] else 4),
+                    "height": region["height"] + pad_top + (0 if region["endsBeforeLine"] or end is None else 4),
                 }
                 parts = split_capture_clip(clip, cfg.get("_max_image_aspect_ratio"), region.get("breaks", []))
                 for part_no, part in enumerate(parts, 1):
                     check_stop(stop)
                     shot_no += 1
                     part_suffix = f"{suffix}_part{part_no:02d}" if len(parts) > 1 else suffix
-                    target = out_dir / (safe_name(f"{shot_no:02d}_{e['id']}_{handler.NAME}_{part_suffix}") + ".png")
+                    target = out_dir / (safe_name(f"{shot_no:02d}_{e['id']}_{handler_name}_{part_suffix}") + ".png")
                     page.screenshot(path=str(target), clip=part, full_page=True)
                     check_stop(stop)
                     log(f"  saved {target.name}")

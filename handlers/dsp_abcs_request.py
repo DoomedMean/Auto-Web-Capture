@@ -2,7 +2,6 @@
 from . import has_label
 
 NAME = "dsp-abcs-request"
-MATCH_ROLE = None
 MATCH_TYPE = "dsp-abcs-request"
 
 

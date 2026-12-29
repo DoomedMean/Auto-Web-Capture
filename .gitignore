@@ -23,3 +23,7 @@ env/
 Thumbs.db
 Desktop.ini
 ~$*.docx
+
+config.json
+cases.txt
+endpoints.txt
